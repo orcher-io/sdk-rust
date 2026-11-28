@@ -510,6 +510,7 @@ fn satisfied(step: ReachedStep) -> Command {
             step.id,
             command::What::StartTimer(kernel::StartTimer {
                 duration: length.map(duration),
+                ..Default::default()
             }),
         ),
         StepKind::Child => (
