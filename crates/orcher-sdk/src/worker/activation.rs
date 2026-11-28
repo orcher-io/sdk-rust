@@ -23,7 +23,8 @@ use orcher_proto::prost_types;
 
 use crate::worker::runtime::{inject_child_failure, Asked, ExecutionRuntime};
 use crate::workflow::{
-    CommandOrphanPolicy, ReachedStep, StepKind, WorkflowCommand, WorkflowContext, WorkflowExecution,
+    Called, CommandOrphanPolicy, ReachedStep, StepKind, WorkflowCommand, WorkflowContext,
+    WorkflowExecution,
 };
 
 /// What a [`RunActivation`] holds for the workflow's code, loaded.
@@ -483,7 +484,9 @@ fn kernel_sequence<N: std::str::FromStr>(kind: &str, step_id: &str) -> Option<N>
     step_id.strip_prefix(kind)?.strip_prefix('-')?.parse().ok()
 }
 
-/// A call answered from history: its kind and id, no payloads.
+/// A call answered from history: its kind and id and what it called for
+/// (the task type, the timer's length, the child's workflow type), which
+/// sdk-core compares with what the journal recorded. No payloads.
 fn satisfied(step: ReachedStep) -> Command {
     let seq = match step.kind {
         StepKind::Task => kernel_sequence("task", &step.id),
@@ -491,13 +494,29 @@ fn satisfied(step: ReachedStep) -> Command {
         StepKind::Child => None,
     }
     .unwrap_or_default();
+    let (work_type, length) = match step.called {
+        Called::Work(work_type) => (work_type, None),
+        Called::Timer(length) => (String::new(), Some(length)),
+    };
     let (step_id, what) = match step.kind {
-        StepKind::Task => (step.id, command::What::RunTask(Default::default())),
-        StepKind::Timer => (step.id, command::What::StartTimer(Default::default())),
+        StepKind::Task => (
+            step.id,
+            command::What::RunTask(kernel::RunTask {
+                task_type: work_type,
+                ..Default::default()
+            }),
+        ),
+        StepKind::Timer => (
+            step.id,
+            command::What::StartTimer(kernel::StartTimer {
+                duration: length.map(duration),
+            }),
+        ),
         StepKind::Child => (
             String::new(),
             command::What::StartChild(kernel::StartChild {
                 workflow_id: step.id,
+                workflow_type: work_type,
                 ..Default::default()
             }),
         ),
@@ -821,7 +840,42 @@ mod tests {
         ReachedStep {
             kind,
             id: id.into(),
+            called: match kind {
+                StepKind::Timer => Called::Timer(Duration::from_secs(90)),
+                StepKind::Task | StepKind::Child => Called::Work("charge".into()),
+            },
         }
+    }
+
+    /// A call answered from history says what it called for: no command
+    /// does, and sdk-core holds it to the step the journal recorded
+    /// (sdk-core#182).
+    #[test]
+    fn a_call_answered_from_history_says_what_it_called() {
+        let out = commands(
+            vec![],
+            vec![
+                reached(StepKind::Task, "task-0"),
+                reached(StepKind::Timer, "timer-1"),
+                reached(StepKind::Child, "order-7-receipt"),
+            ],
+        );
+        assert!(out.iter().all(|command| command.satisfied));
+        let Some(command::What::RunTask(task)) = &out[0].what else {
+            panic!("{:?}", out[0]);
+        };
+        assert_eq!(task.task_type, "charge");
+        let Some(command::What::StartTimer(timer)) = &out[1].what else {
+            panic!("{:?}", out[1]);
+        };
+        assert_eq!(timer.duration.map(|d| d.seconds), Some(90));
+        let Some(command::What::StartChild(child)) = &out[2].what else {
+            panic!("{:?}", out[2]);
+        };
+        assert_eq!(
+            (child.workflow_id.as_str(), child.workflow_type.as_str()),
+            ("order-7-receipt", "charge")
+        );
     }
 
     fn started_as(attempt: u32) -> RunActivation {
