@@ -162,10 +162,13 @@ impl ChildWorkflowHandle {
 
         let Some(result_bytes) = cached else {
             // Not finished yet: suspend so the runtime waits for the child.
-            return Err(Error::Workflow(crate::error::WorkflowError::Suspended {
-                reason: format!("Waiting for child workflow {}", self.workflow_id),
-                pending_operations: vec![self.workflow_id.clone()],
-            }));
+            return self
+                .ctx
+                .wait(
+                    format!("Waiting for child workflow {}", self.workflow_id),
+                    vec![self.workflow_id.clone()],
+                )
+                .await;
         };
 
         // Turn the failure sentinel into an error the workflow can catch.
@@ -333,10 +336,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_child_workflow_result_not_ready() {
-        let (_ctx, handle) = make_handle("child-wf-123");
+        let (ctx, handle) = make_handle("child-wf-123");
 
-        // No completion stored yet, so the call suspends.
-        let result: Result<String> = handle.result().await;
+        // No completion stored yet, so the call waits.
+        let result: Result<String> = crate::workflow::drive(&ctx, handle.result()).await;
         assert!(matches!(
             result,
             Err(Error::Workflow(

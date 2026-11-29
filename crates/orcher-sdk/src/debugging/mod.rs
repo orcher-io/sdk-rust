@@ -52,7 +52,7 @@
 //!
 //! ```rust
 //! use orcher_sdk::debugging::CommandInspector;
-//! use orcher_sdk::workflow::{WorkflowContext, WorkflowExecution};
+//! use orcher_sdk::workflow::{drive, WorkflowContext, WorkflowExecution};
 //!
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() {
@@ -65,9 +65,10 @@
 //! );
 //! let ctx = WorkflowContext::new(execution, false, "1.0.0".to_string());
 //!
-//! // With no recorded result, scheduling a task suspends the workflow.
-//! let charged: orcher_sdk::Result<String> = ctx.execute_task("charge_card", 4_200).await;
-//! assert!(charged.is_err());
+//! // With no recorded result, scheduling a task makes the workflow wait.
+//! let charged: orcher_sdk::Result<String> =
+//!     drive(&ctx, ctx.execute_task("charge_card", 4_200)).await;
+//! assert!(charged.is_err_and(|e| e.is_suspend()));
 //!
 //! for cmd in CommandInspector::new().inspect(&ctx) {
 //!     println!("{} at seq {}: {}", cmd.command_type, cmd.sequence, cmd.description());

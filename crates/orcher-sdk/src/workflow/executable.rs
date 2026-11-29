@@ -145,25 +145,27 @@ where
 
         // When replaying, the engine has sent the journaled results of completed
         // tasks; look this one up.
-        let state = ctx.state.lock().unwrap();
-        let replaying = state.replaying;
-        let cached_result = state.pending_task_results.get(&task_id).cloned();
-        if replaying && cached_result.is_some() {
-            // Received: the workflow's clock moves to when it was journaled.
-            state.observe(&task_id);
-        }
+        // The state lock is not held across an await: it ends with this block.
+        let (replaying, cached_result) = {
+            let state = ctx.state.lock().unwrap();
+            let replaying = state.replaying;
+            let cached_result = state.pending_task_results.get(&task_id).cloned();
+            if replaying && cached_result.is_some() {
+                // Received: the workflow's clock moves to when it was journaled.
+                state.observe(&task_id);
+            }
 
-        tracing::trace!(
-            task_id = %task_id,
-            step_name = %step_name,
-            replaying = replaying,
-            has_cached = cached_result.is_some(),
-            cached_len = cached_result.as_ref().map(|v| v.len()).unwrap_or(0),
-            total_pending = state.pending_task_results.len(),
-            "Looking up the task's recorded result"
-        );
-
-        drop(state); // Do not hold the state lock across an await.
+            tracing::trace!(
+                task_id = %task_id,
+                step_name = %step_name,
+                replaying = replaying,
+                has_cached = cached_result.is_some(),
+                cached_len = cached_result.as_ref().map(|v| v.len()).unwrap_or(0),
+                total_pending = state.pending_task_results.len(),
+                "Looking up the task's recorded result"
+            );
+            (replaying, cached_result)
+        };
 
         if replaying {
             if let Some(result_bytes) = cached_result {
@@ -285,10 +287,11 @@ where
         // Suspend the workflow. The executor catches this error, sends the queued
         // commands to the engine, and replays the workflow once the task completes;
         // the result is then found in the journal above.
-        Err(Error::Workflow(crate::error::WorkflowError::Suspended {
-            reason: format!("Task '{}' scheduled for execution", step_name),
-            pending_operations: vec![task_id],
-        }))
+        ctx.wait(
+            format!("Task '{}' scheduled for execution", step_name),
+            vec![task_id],
+        )
+        .await
     }
 }
 
@@ -431,8 +434,12 @@ where
             "Executing closure (fresh execution)"
         );
 
-        let future = (self.closure)();
-        let exec_result = future.await;
+        let exec_result = {
+            // What drives the workflow waits for this before it concludes
+            // that the code has stopped.
+            let _running = ctx.closure_running();
+            (self.closure)().await
+        };
 
         // Failed attempts count too.
         {
