@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.3](https://github.com/orcher-io/sdk-rust/compare/v0.18.2...v0.18.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* a step awaited outside drive says it is waiting, as it did before ([#133](https://github.com/orcher-io/sdk-rust/issues/133)) ([0bd005e](https://github.com/orcher-io/sdk-rust/commit/0bd005e6ed366ec17afd1ecf2dfd3964bbc784c8)), closes [#132](https://github.com/orcher-io/sdk-rust/issues/132)
+
 ## [0.18.2](https://github.com/orcher-io/sdk-rust/compare/v0.18.1...v0.18.2) (2026-11-29)
 
 
