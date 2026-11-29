@@ -205,7 +205,7 @@ impl ExecutionRuntime {
             execution.workflow_id.as_str(),
             execution.task_queue.as_str(),
         );
-        let handler_result = handler(ctx.clone(), input).await;
+        let handler_result = crate::workflow::drive(&ctx, handler(ctx.clone(), input)).await;
 
         // Queries and updates run after the handler, because the handler is
         // what registers their handlers on the context.

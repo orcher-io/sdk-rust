@@ -1018,17 +1018,21 @@ mod tests {
         let ctx = load(failed_and_asked_to_cancel(2, 3), "contract")
             .unwrap()
             .ctx;
-        let failed: crate::Result<u32> = ctx.execute_task_by_name("work", 0).await;
+        let failed: crate::Result<u32> =
+            crate::workflow::drive(&ctx, ctx.execute_task_by_name("work", 0)).await;
         assert!(failed.is_err() && !is_canceled(&failed), "{failed:?}");
-        let next: crate::Result<u32> = ctx.execute_task_by_name("work", 1).await;
+        let next: crate::Result<u32> =
+            crate::workflow::drive(&ctx, ctx.execute_task_by_name("work", 1)).await;
         assert!(is_canceled(&next), "{next:?}");
 
         let ctx = load(failed_and_asked_to_cancel(3, 2), "contract")
             .unwrap()
             .ctx;
-        let interrupted: crate::Result<u32> = ctx.execute_task_by_name("work", 0).await;
+        let interrupted: crate::Result<u32> =
+            crate::workflow::drive(&ctx, ctx.execute_task_by_name("work", 0)).await;
         assert!(is_canceled(&interrupted), "{interrupted:?}");
-        let cleanup: crate::Result<u32> = ctx.execute_task_by_name("refund", 1).await;
+        let cleanup: crate::Result<u32> =
+            crate::workflow::drive(&ctx, ctx.execute_task_by_name("refund", 1)).await;
         assert!(!is_canceled(&cleanup), "{cleanup:?}");
     }
 
@@ -1508,18 +1512,22 @@ mod tests {
 
         // The one call that takes a chosen task id, which the kernel's scheme ignores.
         #[allow(deprecated)]
-        let _: crate::Result<u32> = ctx
-            .execute_task_with_options(
+        let _: crate::Result<u32> = crate::workflow::drive(
+            &ctx,
+            ctx.execute_task_with_options(
                 "charge",
                 1,
                 crate::workflow::TaskOptions::default().with_task_id("chosen"),
-            )
-            .await;
-        let _ = ctx.sleep(Duration::from_secs(1)).await;
+            ),
+        )
+        .await;
+        let _ = crate::workflow::drive(&ctx, ctx.sleep(Duration::from_secs(1))).await;
         ctx.start_child_workflow("ship", 7).await.unwrap();
-        let _: crate::Result<Option<u32>> = ctx
-            .wait_for_event_with_timeout("paid", Duration::from_secs(5))
-            .await;
+        let _: crate::Result<Option<u32>> = crate::workflow::drive(
+            &ctx,
+            ctx.wait_for_event_with_timeout("paid", Duration::from_secs(5)),
+        )
+        .await;
 
         let issued: Vec<Command> = ctx
             .take_commands()
@@ -1590,8 +1598,9 @@ mod tests {
     async fn a_run_under_the_sdks_own_scheme_keeps_its_ids() {
         let ctx = load(started_as(1), "contract").unwrap().ctx;
         assert!(!ctx.kernel_assigns_ids());
-        let _: crate::Result<u32> = ctx.execute_task_by_name("charge", 1).await;
-        let _ = ctx.sleep(Duration::from_secs(1)).await;
+        let _: crate::Result<u32> =
+            crate::workflow::drive(&ctx, ctx.execute_task_by_name("charge", 1)).await;
+        let _ = crate::workflow::drive(&ctx, ctx.sleep(Duration::from_secs(1))).await;
         let ids: Vec<String> = ctx
             .take_reached_steps()
             .into_iter()

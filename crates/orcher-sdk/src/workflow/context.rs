@@ -50,6 +50,80 @@ pub(crate) enum Called {
     Timer(Duration),
 }
 
+/// A closure of the workflow's own that is running; see
+/// [`WorkflowContext::closure_running`].
+pub(crate) struct ClosureRunning {
+    ctx: WorkflowContext,
+}
+
+impl Drop for ClosureRunning {
+    fn drop(&mut self) {
+        let mut state = self.ctx.state.lock().unwrap();
+        state.closures_running = state.closures_running.saturating_sub(1);
+        drop(state);
+        self.ctx.stirred.notify_one();
+    }
+}
+
+/// Runs a workflow's code for one activation: to its end, or until a step of
+/// it has to wait and it has nothing left to run, which is reported as
+/// [`WorkflowError::Suspended`](crate::error::WorkflowError::Suspended).
+///
+/// A step that has to wait never resolves, so code awaiting it goes no
+/// further and an error arm around it does not run. The worker runs every
+/// activation through this; call it yourself only to run workflow code
+/// against a [`WorkflowContext`] by hand (in a debugging session, say).
+/// Awaiting a step that has to wait outside it waits for good.
+///
+/// The code has stopped when it is polled again and has issued nothing,
+/// with no closure of its own running: every branch beside the waiting step
+/// (a `join!`, a step started and awaited later) has by then reached its own
+/// wait, and their commands go out together.
+///
+/// # Errors
+///
+/// Returns what the code returned, or
+/// [`WorkflowError::Suspended`](crate::error::WorkflowError::Suspended) when
+/// a step of it is waiting.
+pub async fn drive<T>(
+    ctx: &WorkflowContext,
+    running: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    use std::task::Poll;
+    tokio::pin!(running);
+    loop {
+        // Until the code ends, or something of it stirs: a step begins to
+        // wait, or a closure ends.
+        tokio::select! {
+            biased;
+            ended = &mut running => return ended,
+            _ = ctx.stirred.notified() => {}
+        }
+        if ctx.waiting().is_none() {
+            continue;
+        }
+        let (before, closure_running) = ctx.activity();
+        if closure_running {
+            // Still working: its closure decides what the code does next.
+            continue;
+        }
+        tokio::task::yield_now().await;
+        let polled = std::future::poll_fn(|cx| Poll::Ready(running.as_mut().poll(cx))).await;
+        if let Poll::Ready(ended) = polled {
+            return ended;
+        }
+        if ctx.activity() == (before, false) {
+            let (reason, pending_operations) = ctx.waiting().unwrap_or_default();
+            return Err(Error::Workflow(crate::error::WorkflowError::Suspended {
+                reason,
+                pending_operations,
+            }));
+        }
+        // It moved: look again.
+        ctx.stirred.notify_one();
+    }
+}
+
 /// The context a workflow runs in.
 ///
 /// Every operation with an outside effect (tasks, closures, timers, child workflows) goes
@@ -68,6 +142,9 @@ pub struct WorkflowContext {
     /// child handle can move it too.
     time: WorkflowTime,
     pub(crate) state: Arc<Mutex<ContextState>>,
+    /// Told when a step begins to wait or a closure ends: what drives the code looks
+    /// again then.
+    stirred: Arc<tokio::sync::Notify>,
 }
 
 /// What an update handler registered on a context returns.
@@ -193,6 +270,13 @@ pub(crate) struct ContextState {
     /// is issued now. sdk-core checks them against the steps the journal recorded to tell
     /// code that no longer replays the run.
     pub(crate) reached_steps: Vec<ReachedStep>,
+    /// The step that last had to wait in this activation: why, and what it waits on.
+    pub(crate) waiting: Option<(String, Vec<String>)>,
+    /// Counts what the code has done this activation: every step reached, command
+    /// issued and wait begun. What drives the code reads it to tell when it has stopped.
+    pub(crate) progress: u64,
+    /// Closures of the code's own that are running now.
+    pub(crate) closures_running: u32,
     pub(crate) query_handlers: HashMap<String, QueryHandlerFn>,
     pub(crate) update_handlers: HashMap<String, ContextUpdateHandler>,
     /// Whether the journal holds a request to cancel the workflow.
@@ -287,6 +371,7 @@ impl Clone for WorkflowContext {
             rand: self.rand.clone(),
             time: self.time.clone(),
             state: Arc::clone(&self.state),
+            stirred: Arc::clone(&self.stirred),
         }
     }
 }
@@ -337,6 +422,9 @@ impl WorkflowContext {
             event_buffer: HashMap::new(),
             event_timeout_waits: HashMap::new(),
             reached_steps: Vec::new(),
+            waiting: None,
+            progress: 0,
+            closures_running: 0,
             query_handlers: HashMap::new(),
             update_handlers: HashMap::new(),
             cancel_requested: false,
@@ -351,6 +439,7 @@ impl WorkflowContext {
             rand: workflow_rand,
             time: workflow_time,
             state: Arc::new(Mutex::new(context_state)),
+            stirred: Arc::new(tokio::sync::Notify::new()),
         };
 
         ctx.register_automatic_queries();
@@ -395,7 +484,43 @@ impl WorkflowContext {
     pub(crate) fn add_command(&self, command: WorkflowCommand) {
         tracing::debug!("Adding command: {:?}", command);
         let mut state = self.state.lock().unwrap();
+        state.progress += 1;
         state.commands.push(command);
+    }
+
+    /// Waits for a step that is not done: its outcome arrives with a later
+    /// activation, which runs the workflow's code again from the start.
+    ///
+    /// Never resolves, so the code that awaits it goes no further in this
+    /// activation. Nothing is returned to the code, so an error arm around the
+    /// step does not run because the step is waiting; [`drive`] ends the
+    /// activation once the code has nothing left to run.
+    pub(crate) async fn wait<T>(&self, reason: String, pending: Vec<String>) -> Result<T> {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.progress += 1;
+            state.waiting = Some((reason, pending));
+        }
+        self.stirred.notify_one();
+        std::future::pending().await
+    }
+
+    /// The step that last had to wait in this activation, if one did.
+    pub(crate) fn waiting(&self) -> Option<(String, Vec<String>)> {
+        self.state.lock().unwrap().waiting.clone()
+    }
+
+    /// What the code has done so far, as a count that only grows, and whether a
+    /// closure of its own is running.
+    fn activity(&self) -> (u64, bool) {
+        let state = self.state.lock().unwrap();
+        (state.progress, state.closures_running > 0)
+    }
+
+    /// Marks a closure of the code's own as running until the guard is dropped.
+    pub(crate) fn closure_running(&self) -> ClosureRunning {
+        self.state.lock().unwrap().closures_running += 1;
+        ClosureRunning { ctx: self.clone() }
     }
 
     pub(crate) fn take_commands(&self) -> Vec<WorkflowCommand> {
@@ -407,6 +532,7 @@ impl WorkflowContext {
     /// [`take_reached_steps`](Self::take_reached_steps).
     pub(crate) fn reach_step(&self, kind: StepKind, step_id: &str, called: Called) {
         let mut state = self.state.lock().unwrap();
+        state.progress += 1;
         state.reached_steps.push(ReachedStep {
             kind,
             id: step_id.to_string(),
@@ -601,10 +727,11 @@ impl WorkflowContext {
 
         self.add_command(command);
 
-        Err(Error::Workflow(crate::error::WorkflowError::Suspended {
-            reason: format!("Task '{}' scheduled for execution", task_id),
-            pending_operations: vec![task_id],
-        }))
+        self.wait(
+            format!("Task '{}' scheduled for execution", task_id),
+            vec![task_id],
+        )
+        .await
     }
 
     // ============================================================================
@@ -620,7 +747,7 @@ impl WorkflowContext {
         let timer_id = self.step_id(KernelStep::Timer, sequence, || {
             format!("timer_{}", sequence)
         });
-        self.emit_timer(timer_id, sequence, duration)
+        self.emit_timer(timer_id, sequence, duration).await
     }
 
     /// Sleeps on a durable timer with an explicit id, for example to address it for
@@ -632,7 +759,7 @@ impl WorkflowContext {
     pub async fn sleep_with_id(&self, timer_id: &str, duration: Duration) -> Result<()> {
         let sequence = self.next_sequence();
         let timer_id = self.step_id(KernelStep::Timer, sequence, || timer_id.to_string());
-        self.emit_timer(timer_id, sequence, duration)
+        self.emit_timer(timer_id, sequence, duration).await
     }
 
     /// Emits a StartTimer command and suspends, or returns at once if the timer has
@@ -641,7 +768,7 @@ impl WorkflowContext {
     /// Callers take the sequence number before this check, whether or not the timer has
     /// fired, so later ids stay the same across replays. The runtime marks a timer fired
     /// by the timer id in its FireTimer job.
-    fn emit_timer(&self, timer_id: String, sequence: u64, duration: Duration) -> Result<()> {
+    async fn emit_timer(&self, timer_id: String, sequence: u64, duration: Duration) -> Result<()> {
         self.reach_step(StepKind::Timer, &timer_id, Called::Timer(duration));
         let fired = {
             let state = self.state.lock().unwrap();
@@ -671,10 +798,8 @@ impl WorkflowContext {
             duration,
         }));
 
-        Err(Error::Workflow(crate::error::WorkflowError::Suspended {
-            reason: format!("Waiting for timer {}", timer_id),
-            pending_operations: vec![timer_id],
-        }))
+        self.wait(format!("Waiting for timer {}", timer_id), vec![timer_id])
+            .await
     }
 
     // ============================================================================
@@ -985,10 +1110,11 @@ impl WorkflowContext {
             },
         ));
 
-        Err(Error::Workflow(crate::error::WorkflowError::Suspended {
-            reason: format!("Waiting for event: {}", event_name),
-            pending_operations: vec![format!("event:{}", event_name)],
-        }))
+        self.wait(
+            format!("Waiting for event: {}", event_name),
+            vec![format!("event:{}", event_name)],
+        )
+        .await
     }
 
     /// Like [`wait_for_event`](Self::wait_for_event), but returns `None` if `timeout`
@@ -1171,10 +1297,11 @@ impl WorkflowContext {
             duration: timeout,
         }));
 
-        Err(Error::Workflow(crate::error::WorkflowError::Suspended {
-            reason: format!("Waiting for event (with timeout): {}", event_name),
-            pending_operations: vec![format!("event:{}", event_name), timer_id],
-        }))
+        self.wait(
+            format!("Waiting for event (with timeout): {}", event_name),
+            vec![format!("event:{}", event_name), timer_id],
+        )
+        .await
     }
 
     /// Registers a handler that answers the query `query_name`.
@@ -1437,10 +1564,8 @@ impl WorkflowContext {
         // Suspend. When the task completes, its SessionInfo is injected into
         // pending_task_results and the workflow resumes, and this call returns it from the
         // replay path above.
-        Err(Error::Workflow(crate::error::WorkflowError::Suspended {
-            reason: format!("Creating session '{}'", session_id),
-            pending_operations: vec![task_id],
-        }))
+        self.wait(format!("Creating session '{}'", session_id), vec![task_id])
+            .await
     }
 
     // ============================================================================
@@ -2391,7 +2516,9 @@ mod tests {
         let mut ids = Vec::new();
         for _ in 0..2 {
             let ctx = context_of("order-a");
-            ctx.execute_task::<_, _, ()>("reserve", ()).await.ok();
+            drive(&ctx, ctx.execute_task::<_, _, ()>("reserve", ()))
+                .await
+                .ok();
             let child = ctx.start_child_workflow("charge", ()).await.unwrap();
             ids.push(child.id().to_string());
         }
@@ -2445,14 +2572,14 @@ mod tests {
     #[tokio::test]
     async fn the_first_wait_without_an_earlier_result_is_told_once() {
         let ctx = context_asked_to_cancel();
-        let _: Result<u32> = ctx.execute_task_by_name("work", 0).await;
+        let _: Result<u32> = drive(&ctx, ctx.execute_task_by_name("work", 0)).await;
 
-        let interrupted: Result<u32> = ctx.execute_task_by_name("work", 1).await;
+        let interrupted: Result<u32> = drive(&ctx, ctx.execute_task_by_name("work", 1)).await;
         assert!(is_canceled(&interrupted));
         assert!(ctx.is_cancel_requested());
 
         // Cleanup: the next wait is scheduled as usual, not cancelled again.
-        let cleanup: Result<u32> = ctx.execute_task_by_name("refund", 2).await;
+        let cleanup: Result<u32> = drive(&ctx, ctx.execute_task_by_name("refund", 2)).await;
         assert!(matches!(
             cleanup,
             Err(Error::Workflow(
@@ -2528,7 +2655,7 @@ mod tests {
     async fn without_a_request_nothing_is_cancelled() {
         let ctx = create_test_context();
         ctx.set_replaying_for_test(true);
-        let pending: Result<u32> = ctx.execute_task_by_name("work", 0).await;
+        let pending: Result<u32> = drive(&ctx, ctx.execute_task_by_name("work", 0)).await;
         assert!(!is_canceled(&pending));
         assert!(!ctx.is_cancel_requested());
     }
@@ -2651,7 +2778,7 @@ mod tests {
     async fn test_wait_for_event_not_buffered() {
         let ctx = create_test_context();
 
-        let result: Result<ApprovalData> = ctx.wait_for_event("approve").await;
+        let result: Result<ApprovalData> = drive(&ctx, ctx.wait_for_event("approve")).await;
         assert!(result.is_err());
     }
 
@@ -2661,9 +2788,11 @@ mod tests {
     async fn test_wait_for_event_with_timeout_not_buffered() {
         let ctx = create_test_context();
 
-        let result: Result<Option<ApprovalData>> = ctx
-            .wait_for_event_with_timeout("approve", Duration::from_secs(60))
-            .await;
+        let result: Result<Option<ApprovalData>> = drive(
+            &ctx,
+            ctx.wait_for_event_with_timeout("approve", Duration::from_secs(60)),
+        )
+        .await;
 
         assert!(
             result.is_err(),
@@ -2707,9 +2836,11 @@ mod tests {
     #[tokio::test]
     async fn timed_wait_parks_on_the_event_and_starts_a_deadline_timer() {
         let ctx = create_test_context();
-        let result: Result<Option<ApprovalData>> = ctx
-            .wait_for_event_with_timeout("approve", Duration::from_secs(5))
-            .await;
+        let result: Result<Option<ApprovalData>> = drive(
+            &ctx,
+            ctx.wait_for_event_with_timeout("approve", Duration::from_secs(5)),
+        )
+        .await;
         assert!(result.is_err(), "must suspend");
 
         let commands = ctx.take_commands();
@@ -2795,11 +2926,13 @@ mod tests {
         // that parked gets another id once the event is there.
         let ctx = create_test_context();
         let before = ctx.state.lock().unwrap().sequence;
-        let parked: Result<serde_json::Value> = ctx.wait_for_event("approve").await;
+        let parked: Result<serde_json::Value> = drive(&ctx, ctx.wait_for_event("approve")).await;
         assert!(parked.is_err());
-        let parked: Result<Option<serde_json::Value>> = ctx
-            .wait_for_event_with_timeout("status", Duration::from_secs(1))
-            .await;
+        let parked: Result<Option<serde_json::Value>> = drive(
+            &ctx,
+            ctx.wait_for_event_with_timeout("status", Duration::from_secs(1)),
+        )
+        .await;
         assert!(parked.is_err());
         assert_eq!(ctx.state.lock().unwrap().sequence, before);
     }
@@ -2810,16 +2943,22 @@ mod tests {
         // and the second still gets the second id.
         let ctx = create_test_context();
         ctx.buffer_event("status", br#"{"round":1}"#.to_vec());
-        let _: Option<serde_json::Value> = ctx
-            .wait_for_event_with_timeout("status", Duration::from_secs(1))
-            .await
-            .unwrap();
-        let _: Result<Option<serde_json::Value>> = ctx
-            .wait_for_event_with_timeout("status", Duration::from_secs(1))
-            .await;
-        let _: Result<Option<serde_json::Value>> = ctx
-            .wait_for_event_with_timeout("other", Duration::from_secs(1))
-            .await;
+        let _: Option<serde_json::Value> = drive(
+            &ctx,
+            ctx.wait_for_event_with_timeout("status", Duration::from_secs(1)),
+        )
+        .await
+        .unwrap();
+        let _: Result<Option<serde_json::Value>> = drive(
+            &ctx,
+            ctx.wait_for_event_with_timeout("status", Duration::from_secs(1)),
+        )
+        .await;
+        let _: Result<Option<serde_json::Value>> = drive(
+            &ctx,
+            ctx.wait_for_event_with_timeout("other", Duration::from_secs(1)),
+        )
+        .await;
 
         assert_eq!(
             timer_ids(&ctx.take_commands()),

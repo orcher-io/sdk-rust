@@ -51,6 +51,8 @@
 pub mod closure_commands;
 mod command;
 mod context;
+#[cfg(test)]
+mod drive_tests;
 pub mod executable;
 mod execution;
 pub(crate) mod handle;
@@ -63,7 +65,7 @@ mod time;
 mod traits;
 pub mod update;
 
-pub use context::WorkflowContext;
+pub use context::{drive, WorkflowContext};
 pub(crate) use context::{Called, ReachedStep, StepKind};
 pub use executable::{ClosureExecution, Executable, TaskExecution};
 pub use execution::WorkflowExecution;

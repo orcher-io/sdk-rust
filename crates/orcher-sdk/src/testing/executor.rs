@@ -272,32 +272,34 @@ impl TestWorkflowExecutor {
                 );
             }
 
-            let error = match workflow_fn(context, input.clone()).await {
-                Ok(output) => {
-                    self.elapsed = Duration::from_millis((now_ms - start_ms).max(0) as u64);
-                    if self.verbose {
-                        tracing::info!(
-                            workflow_id = %execution.workflow_id,
-                            steps = step,
-                            "Workflow completed successfully"
-                        );
+            let driven = context.clone();
+            let error =
+                match crate::workflow::drive(&driven, workflow_fn(context, input.clone())).await {
+                    Ok(output) => {
+                        self.elapsed = Duration::from_millis((now_ms - start_ms).max(0) as u64);
+                        if self.verbose {
+                            tracing::info!(
+                                workflow_id = %execution.workflow_id,
+                                steps = step,
+                                "Workflow completed successfully"
+                            );
+                        }
+                        return Ok(output);
                     }
-                    return Ok(output);
-                }
-                Err(e) if e.is_suspend() => e,
-                Err(e) => {
-                    self.elapsed = Duration::from_millis((now_ms - start_ms).max(0) as u64);
-                    if self.verbose {
-                        tracing::error!(
-                            workflow_id = %execution.workflow_id,
-                            error = %e,
-                            step,
-                            "Workflow execution failed"
-                        );
+                    Err(e) if e.is_suspend() => e,
+                    Err(e) => {
+                        self.elapsed = Duration::from_millis((now_ms - start_ms).max(0) as u64);
+                        if self.verbose {
+                            tracing::error!(
+                                workflow_id = %execution.workflow_id,
+                                error = %e,
+                                step,
+                                "Workflow execution failed"
+                            );
+                        }
+                        return Err(e);
                     }
-                    return Err(e);
-                }
-            };
+                };
 
             // Resolve what the workflow scheduled. Tasks, child workflows and recorded
             // steps finish at once; timers are only noted, to fire when nothing else
