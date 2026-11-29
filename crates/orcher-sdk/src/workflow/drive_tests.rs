@@ -126,3 +126,30 @@ async fn code_that_waits_for_nothing_runs_to_its_end() {
         drive(&ctx, async move { Err(Error::Other("broke".to_string())) }).await;
     assert!(matches!(outcome, Err(e) if !e.is_suspend()));
 }
+
+/// Code run by hand, outside `drive`, is told the step is waiting, as it
+/// always was: nothing would end the wait, so it must not wait for good
+/// (sdk-rust#132).
+#[tokio::test]
+async fn a_step_awaited_outside_drive_says_it_is_waiting() {
+    let ctx = context();
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ctx.execute_task::<_, _, String>("charge", 1),
+    )
+    .await
+    .expect("a step awaited outside drive must not wait for good");
+    assert!(waits(&outcome), "{outcome:?}");
+    assert_eq!(scheduled(&ctx), ["charge"]);
+
+    // Under drive again afterwards, the same context waits as the worker's do.
+    let code = ctx.clone();
+    let outcome = drive(&ctx, async move {
+        match code.execute_task::<_, _, String>("ship", 1).await {
+            Ok(shipped) => Ok(shipped),
+            Err(_) => Ok("the error arm ran".to_string()),
+        }
+    })
+    .await;
+    assert!(waits(&outcome), "{outcome:?}");
+}
