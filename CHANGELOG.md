@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.2](https://github.com/orcher-io/sdk-rust/compare/v0.18.1...v0.18.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* a step that has to wait returns nothing to the workflow's code ([#130](https://github.com/orcher-io/sdk-rust/issues/130)) ([ee1e811](https://github.com/orcher-io/sdk-rust/commit/ee1e8114f4adc94300df635d6f7cfceb07252675)), closes [#129](https://github.com/orcher-io/sdk-rust/issues/129)
+
 ## [0.18.1](https://github.com/orcher-io/sdk-rust/compare/v0.18.0...v0.18.1) (2026-11-29)
 
 
