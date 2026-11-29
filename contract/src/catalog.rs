@@ -1270,6 +1270,68 @@ pub async fn child_id_changes_on_replay(
 }
 
 // ---------------------------------------------------------------------------
+// A task added ahead of a recorded one is held, not handed its result.
+// ---------------------------------------------------------------------------
+
+/// Runs of `replay_counted`, by key.
+pub static COUNTED_TASK_RUNS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, u32>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The step recorded ahead of the place the code later changes.
+#[task]
+pub async fn replay_first(_ctx: TaskContext, _input: KeyedInput) -> Result<serde_json::Value> {
+    Ok(serde_json::json!({ "first": true }))
+}
+
+/// The task the changed code adds: it has no place in the run's journal.
+#[task]
+pub async fn replay_added(_ctx: TaskContext, _input: KeyedInput) -> Result<serde_json::Value> {
+    Ok(serde_json::json!({ "added": true }))
+}
+
+/// The recorded step the added task lands on. Counts its runs.
+#[task(retry = 1)]
+pub async fn replay_counted(_ctx: TaskContext, input: KeyedInput) -> Result<serde_json::Value> {
+    *COUNTED_TASK_RUNS
+        .lock()
+        .unwrap()
+        .entry(input.key)
+        .or_insert(0) += 1;
+    Ok(serde_json::json!({ "counted": true }))
+}
+
+/// Runs two tasks, and once the second has run, calls a third ahead of it:
+/// what a deploy that adds a task does to a run already in flight. The added
+/// task stands where the journal recorded `replay_counted`, so replaying is
+/// deliberately not deterministic.
+#[workflow(name = "task_added_on_replay")]
+pub async fn task_added_on_replay(
+    ctx: WorkflowContext,
+    input: KeyedInput,
+) -> Result<serde_json::Value> {
+    record_activation(&input.key);
+    let keyed = || KeyedInput {
+        key: input.key.clone(),
+    };
+    let changed = COUNTED_TASK_RUNS
+        .lock()
+        .unwrap()
+        .get(&input.key)
+        .copied()
+        .unwrap_or(0)
+        >= 1;
+    let first: serde_json::Value = ctx.execute_task(replay_first, keyed()).await?;
+    let added: Option<serde_json::Value> = if changed {
+        Some(ctx.execute_task(replay_added, keyed()).await?)
+    } else {
+        None
+    };
+    let counted: serde_json::Value = ctx.execute_task(replay_counted, keyed()).await?;
+    Ok(serde_json::json!({ "first": first, "added": added, "counted": counted }))
+}
+
+// ---------------------------------------------------------------------------
 // Falsy values, list inputs and several arguments arrive exactly.
 // ---------------------------------------------------------------------------
 

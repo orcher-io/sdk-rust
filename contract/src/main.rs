@@ -738,6 +738,7 @@ async fn run_non_determinism_held_scenario(
         let observed = serde_json::json!({
             "replayed": activations() >= 2,
             "child_runs": catalog::CHILD_RUNS.lock().unwrap().get(&key).copied().unwrap_or(0),
+            "task_runs": catalog::COUNTED_TASK_RUNS.lock().unwrap().get(&key).copied().unwrap_or(0),
         });
         if json_matches(&expect.observed, &observed) {
             Ok(())
