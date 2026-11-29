@@ -65,15 +65,34 @@ impl Drop for ClosureRunning {
     }
 }
 
+/// Marks a context as run by [`drive`] for as long as it lives, on every path
+/// out of it, a cancelled `drive` included.
+struct Driven<'a>(&'a WorkflowContext);
+
+impl<'a> Driven<'a> {
+    fn new(ctx: &'a WorkflowContext) -> Self {
+        ctx.state.lock().unwrap().driven += 1;
+        Self(ctx)
+    }
+}
+
+impl Drop for Driven<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.driven = state.driven.saturating_sub(1);
+    }
+}
+
 /// Runs a workflow's code for one activation: to its end, or until a step of
 /// it has to wait and it has nothing left to run, which is reported as
 /// [`WorkflowError::Suspended`](crate::error::WorkflowError::Suspended).
 ///
-/// A step that has to wait never resolves, so code awaiting it goes no
-/// further and an error arm around it does not run. The worker runs every
-/// activation through this; call it yourself only to run workflow code
-/// against a [`WorkflowContext`] by hand (in a debugging session, say).
-/// Awaiting a step that has to wait outside it waits for good.
+/// Under it, a step that has to wait never resolves, so code awaiting it goes
+/// no further and an error arm around it does not run. The worker and the
+/// test executor run every activation through it. Code run by hand without
+/// it still works: there a step that has to wait returns
+/// [`WorkflowError::Suspended`](crate::error::WorkflowError::Suspended)
+/// straight away, as it always has, so an error arm around it does run.
 ///
 /// The code has stopped when it is polled again and has issued nothing,
 /// with no closure of its own running: every branch beside the waiting step
@@ -90,6 +109,7 @@ pub async fn drive<T>(
     running: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
     use std::task::Poll;
+    let _driven = Driven::new(ctx);
     tokio::pin!(running);
     loop {
         // Until the code ends, or something of it stirs: a step begins to
@@ -277,6 +297,10 @@ pub(crate) struct ContextState {
     pub(crate) progress: u64,
     /// Closures of the code's own that are running now.
     pub(crate) closures_running: u32,
+    /// How many [`drive`] calls are running this context's code now. A step
+    /// that has to wait never resolves under one, and returns
+    /// `Err(Suspended)` outside one, as code run by hand expects.
+    pub(crate) driven: u32,
     pub(crate) query_handlers: HashMap<String, QueryHandlerFn>,
     pub(crate) update_handlers: HashMap<String, ContextUpdateHandler>,
     /// Whether the journal holds a request to cancel the workflow.
@@ -425,6 +449,7 @@ impl WorkflowContext {
             waiting: None,
             progress: 0,
             closures_running: 0,
+            driven: 0,
             query_handlers: HashMap::new(),
             update_handlers: HashMap::new(),
             cancel_requested: false,
@@ -496,10 +521,19 @@ impl WorkflowContext {
     /// step does not run because the step is waiting; [`drive`] ends the
     /// activation once the code has nothing left to run.
     pub(crate) async fn wait<T>(&self, reason: String, pending: Vec<String>) -> Result<T> {
-        {
+        let driven = {
             let mut state = self.state.lock().unwrap();
             state.progress += 1;
-            state.waiting = Some((reason, pending));
+            state.waiting = Some((reason.clone(), pending.clone()));
+            state.driven > 0
+        };
+        if !driven {
+            // Code run by hand, outside `drive`: nothing would end the wait,
+            // so the step says it is waiting, as it always has.
+            return Err(Error::Workflow(crate::error::WorkflowError::Suspended {
+                reason,
+                pending_operations: pending,
+            }));
         }
         self.stirred.notify_one();
         std::future::pending().await
