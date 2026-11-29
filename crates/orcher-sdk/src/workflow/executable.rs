@@ -136,7 +136,11 @@ where
             sequence,
             || format!("{}_{}", step_name, sequence),
         );
-        ctx.reach_step(crate::workflow::StepKind::Task, &task_id);
+        ctx.reach_step(
+            crate::workflow::StepKind::Task,
+            &task_id,
+            crate::workflow::Called::Work(step_name.to_string()),
+        );
         ctx.cancellation_for(&task_id)?;
 
         // When replaying, the engine has sent the journaled results of completed

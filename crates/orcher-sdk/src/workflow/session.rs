@@ -273,8 +273,11 @@ impl<'a> SessionContext<'a> {
             sequence,
             || format!("{}_{}", SESSION_COMPLETE_TASK, sequence),
         );
-        self.ctx
-            .reach_step(crate::workflow::StepKind::Task, &task_id);
+        self.ctx.reach_step(
+            crate::workflow::StepKind::Task,
+            &task_id,
+            crate::workflow::Called::Work(SESSION_COMPLETE_TASK.to_string()),
+        );
 
         let command = ScheduleTaskCommand {
             sequence,

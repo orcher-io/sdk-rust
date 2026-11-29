@@ -34,6 +34,20 @@ pub(crate) struct ReachedStep {
     pub(crate) kind: StepKind,
     /// Its id: a task's or timer's id, a child's workflow id.
     pub(crate) id: String,
+    /// What the code called for there. When the journal already answers the
+    /// step no command says so, and sdk-core compares this with what the
+    /// journal recorded: code that now calls other work at a recorded step
+    /// is not handed that step's outcome.
+    pub(crate) called: Called,
+}
+
+/// What a call to a step was for; see [`ReachedStep::called`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Called {
+    /// A task of this type, or a child workflow of this type.
+    Work(String),
+    /// A timer of this length.
+    Timer(Duration),
 }
 
 /// The context a workflow runs in.
@@ -391,11 +405,12 @@ impl WorkflowContext {
 
     /// The code reached the step of this kind with this id; see
     /// [`take_reached_steps`](Self::take_reached_steps).
-    pub(crate) fn reach_step(&self, kind: StepKind, step_id: &str) {
+    pub(crate) fn reach_step(&self, kind: StepKind, step_id: &str, called: Called) {
         let mut state = self.state.lock().unwrap();
         state.reached_steps.push(ReachedStep {
             kind,
             id: step_id.to_string(),
+            called,
         });
     }
 
@@ -519,7 +534,11 @@ impl WorkflowContext {
                 .clone()
                 .unwrap_or_else(|| format!("task_{}", sequence))
         });
-        self.reach_step(StepKind::Task, &task_id);
+        self.reach_step(
+            StepKind::Task,
+            &task_id,
+            Called::Work(task_type.to_string()),
+        );
         self.cancellation_for(&task_id)?;
 
         let replaying = {
@@ -623,7 +642,7 @@ impl WorkflowContext {
     /// fired, so later ids stay the same across replays. The runtime marks a timer fired
     /// by the timer id in its FireTimer job.
     fn emit_timer(&self, timer_id: String, sequence: u64, duration: Duration) -> Result<()> {
-        self.reach_step(StepKind::Timer, &timer_id);
+        self.reach_step(StepKind::Timer, &timer_id, Called::Timer(duration));
         let fired = {
             let state = self.state.lock().unwrap();
             state.fired_timers.contains_key(&timer_id).then(|| {
@@ -775,7 +794,11 @@ impl WorkflowContext {
             .workflow_id
             .clone()
             .unwrap_or_else(|| self.default_child_workflow_id(sequence));
-        self.reach_step(StepKind::Child, &workflow_id);
+        self.reach_step(
+            StepKind::Child,
+            &workflow_id,
+            Called::Work(workflow_type.to_string()),
+        );
 
         let run_id = format!("run_{}", uuid::Uuid::new_v4());
 
@@ -1028,6 +1051,7 @@ impl WorkflowContext {
             state.reached_steps.push(ReachedStep {
                 kind: StepKind::Timer,
                 id: timer_id.clone(),
+                called: Called::Timer(timeout),
             });
 
             // A fired marker without a position has no known order: treat it as later
@@ -1339,7 +1363,11 @@ impl WorkflowContext {
         let task_id = self.step_id(KernelStep::Task, sequence, || {
             format!("{}_{}", SESSION_CREATE_TASK, sequence)
         });
-        self.reach_step(StepKind::Task, &task_id);
+        self.reach_step(
+            StepKind::Task,
+            &task_id,
+            Called::Work(SESSION_CREATE_TASK.to_string()),
+        );
         self.cancellation_for(&task_id)?;
 
         // On replay the creation task's recorded result is a serialized SessionInfo.
