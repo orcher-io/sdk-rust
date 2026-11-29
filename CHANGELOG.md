@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.18.1](https://github.com/orcher-io/sdk-rust/compare/v0.18.0...v0.18.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* say what a call answered from history called ([#123](https://github.com/orcher-io/sdk-rust/issues/123)) ([1e971d2](https://github.com/orcher-io/sdk-rust/commit/1e971d248cce25fdbe2725f3045e4ee4f56e8e87))
+* take sdk-core 0.23.4, which compares answered calls with the journal ([#126](https://github.com/orcher-io/sdk-rust/issues/126)) ([7d20ef7](https://github.com/orcher-io/sdk-rust/commit/7d20ef7d127bdd07c6bac1e5276fdb928a46640f)), closes [#125](https://github.com/orcher-io/sdk-rust/issues/125)
+
 ## [0.18.0](https://github.com/orcher-io/sdk-rust/compare/v0.17.2...v0.18.0) (2026-11-22)
 
 
