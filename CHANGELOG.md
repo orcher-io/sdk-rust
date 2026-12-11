@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.4](https://github.com/orcher-io/sdk-rust/compare/v0.18.3...v0.18.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* take sdk-core 0.23.5, which renews a workflow claim while its activation runs ([#136](https://github.com/orcher-io/sdk-rust/issues/136)) ([dbbd73e](https://github.com/orcher-io/sdk-rust/commit/dbbd73e15c7b1f066d115c5bb09c6e82a7526095)), closes [#135](https://github.com/orcher-io/sdk-rust/issues/135)
+
 ## [0.18.3](https://github.com/orcher-io/sdk-rust/compare/v0.18.2...v0.18.3) (2026-11-29)
 
 
