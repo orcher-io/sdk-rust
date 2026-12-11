@@ -637,6 +637,34 @@
       }
     },
     {
+      "id": "activation-longer-than-task-timeout-runs-once",
+      "kind": "long_activation",
+      "description": "A workflow is started with a 5-second task timeout and runs six inline steps of 2 seconds each, one after another in its first activation, so the activation lasts about twice its task timeout. The worker must keep the run while the activation runs: the run must complete in that one activation, with each step run exactly once, in order. Once the run has completed, the harness reads what the worker observed, keyed by the `key` it passes as input. Before the worker renewed its claim on the run, the engine handed the run out again each time the task timeout passed, every new activation ran the steps again from the first, and the run never completed.",
+      "workflow": "long_activation",
+      "input": {
+        "steps": 6,
+        "step_ms": 2000
+      },
+      "workflow_task_timeout_ms": 5000,
+      "expect": {
+        "status": "completed",
+        "result": {
+          "steps": 6
+        },
+        "observed": {
+          "activations": 1,
+          "steps_run": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        }
+      }
+    },
+    {
       "id": "falsy-task-results",
       "description": "A workflow runs a task six times, asking it for 0, false, an empty string, null, an empty list and an empty object, and returns what each run returned, in order. Each must reach the workflow as that value exactly: not dropped, not replaced by a default, and not read as another of the six.",
       "workflow": "falsy_task_results",
