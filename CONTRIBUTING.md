@@ -80,6 +80,11 @@ of the changelog.
 Keep a pull request to one change, explain why it is needed, and add a test
 that fails without it where that is possible.
 
+Agent attribution is not accepted: a commit or pull request description that
+credits a coding agent, through a co-author trailer, an agent's bot account as
+author or committer, or a "Generated with" footer, fails the
+`agent-attribution` check.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the
