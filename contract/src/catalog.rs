@@ -1332,6 +1332,46 @@ pub async fn task_added_on_replay(
 }
 
 // ---------------------------------------------------------------------------
+// An activation longer than the task timeout runs once.
+// ---------------------------------------------------------------------------
+
+/// The steps of `long_activation` that ran, by key, each appended as it ran.
+pub static STEPS_RUN: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<u32>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Input of `long_activation`: how many steps to run and how long each takes.
+#[derive(Serialize, Deserialize)]
+pub struct LongActivationInput {
+    pub key: String,
+    pub steps: u32,
+    pub step_ms: u64,
+}
+
+/// Runs `steps` inline steps of `step_ms` each, one after another in a single
+/// activation, so the activation lasts longer than a task timeout shorter than
+/// their sum. Each step appends its number to the run's list when it runs.
+#[workflow(name = "long_activation")]
+pub async fn long_activation(
+    ctx: WorkflowContext,
+    input: LongActivationInput,
+) -> Result<serde_json::Value> {
+    record_activation(&input.key);
+    for i in 0..input.steps {
+        let key = input.key.clone();
+        let step_ms = input.step_ms;
+        let _: u32 = ctx
+            .execute("long_step", move || async move {
+                tokio::time::sleep(Duration::from_millis(step_ms)).await;
+                STEPS_RUN.lock().unwrap().entry(key).or_default().push(i);
+                Ok(i)
+            })
+            .await?;
+    }
+    Ok(serde_json::json!({ "steps": input.steps }))
+}
+
+// ---------------------------------------------------------------------------
 // Falsy values, list inputs and several arguments arrive exactly.
 // ---------------------------------------------------------------------------
 

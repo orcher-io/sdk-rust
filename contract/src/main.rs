@@ -109,7 +109,9 @@ struct Scenario {
     /// after it completes, and asserts which starts are refused; "cancel"
     /// cancels the workflow once it has parked and asserts how it ended;
     /// "cancel_queued_task" cancels a workflow parked on a task no worker
-    /// could start yet and asserts what the worker observed.
+    /// could start yet and asserts what the worker observed; "long_activation"
+    /// starts a workflow with a task timeout shorter than its one activation
+    /// and asserts its result and what the worker observed.
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -142,6 +144,10 @@ struct Scenario {
     /// "non_determinism_held"`, once it has been replayed.
     #[serde(default)]
     hold_ms: Option<u64>,
+    /// The task timeout to start the workflow with, for `kind:
+    /// "long_activation"`.
+    #[serde(default)]
+    workflow_task_timeout_ms: Option<u64>,
     /// SDKs the gap applies to; absent means all of them. Lets one SDK close
     /// a gap while the shared file keeps it open for the others.
     #[serde(default)]
@@ -345,6 +351,9 @@ async fn main() -> Result<()> {
                     .await
                     .map(|()| Outcome::Ran)
             }
+            Some("long_activation") => run_long_activation_scenario(&client, &args, scenario)
+                .await
+                .map(|()| Outcome::Ran),
             Some("engine_restart") => run_engine_restart_scenario(&client, &args, scenario).await,
             Some("worker_crash") => run_worker_crash_scenario(&client, &args, scenario)
                 .await
@@ -754,6 +763,87 @@ async fn run_non_determinism_held_scenario(
 
     let _ = handle.terminate("contract: held run checked").await;
     outcome
+}
+
+/// Start a workflow whose one activation outlasts its task timeout, and check
+/// the activation is not handed out again while it runs.
+///
+/// The workflow is started with a task timeout of `workflow_task_timeout_ms`.
+/// Once it has completed, its result must match `expect.result`, and what the
+/// worker observed (keyed by the `key` passed in as input) must match
+/// `expect.observed`: how many times the workflow was activated, and the steps
+/// that ran, in order.
+async fn run_long_activation_scenario(
+    client: &Client,
+    args: &Args,
+    scenario: &Scenario,
+) -> Result<()> {
+    let workflow = scenario
+        .workflow
+        .as_deref()
+        .ok_or_else(|| anyhow!("long activation scenario missing `workflow`"))?;
+    let expect = scenario
+        .expect
+        .as_ref()
+        .ok_or_else(|| anyhow!("long activation scenario missing `expect`"))?;
+    let task_timeout_ms = scenario
+        .workflow_task_timeout_ms
+        .ok_or_else(|| anyhow!("long activation scenario missing `workflow_task_timeout_ms`"))?;
+    if expect.status != "completed" {
+        return Err(anyhow!(
+            "unknown expected status '{}' for a long activation",
+            expect.status
+        ));
+    }
+
+    let key = fresh_key("conf");
+    let mut input = scenario.input.clone();
+    if !input.is_object() {
+        input = serde_json::json!({});
+    }
+    input["key"] = Value::String(key.clone());
+
+    let options = StartWorkflowOptions::new(args.task_queue.clone())
+        .with_namespace(args.namespace.clone())
+        .with_workflow_task_timeout(Duration::from_millis(task_timeout_ms));
+    let handle = client
+        .start_workflow_with_options(workflow, input, options)
+        .await
+        .with_context(|| format!("starting workflow {workflow}"))?;
+    let observed = || {
+        serde_json::json!({
+            "activations": catalog::ACTIVATIONS.lock().unwrap().get(&key).copied().unwrap_or(0),
+            "steps_run": catalog::STEPS_RUN.lock().unwrap().get(&key).cloned().unwrap_or_default(),
+        })
+    };
+    // A run handed out again and again never completes: say what ran.
+    let result = handle
+        .result_with_timeout::<Value>(Duration::from_secs(args.result_timeout_secs))
+        .await
+        .map_err(|e| {
+            anyhow!(
+                "expected completion but got: {e} (observed: {})",
+                observed()
+            )
+        })?;
+    if !json_matches(&expect.result, &result) {
+        return Err(anyhow!(
+            "result mismatch\n    expected: {}\n    actual:   {}",
+            expect.result,
+            result
+        ));
+    }
+
+    let observed = observed();
+    if json_matches(&expect.observed, &observed) {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "observed mismatch\n    expected: {}\n    actual:   {}",
+            expect.observed,
+            observed
+        ))
+    }
 }
 
 /// Numeric upper bounds: every listed field must be present in `actual` and
