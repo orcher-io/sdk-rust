@@ -377,6 +377,7 @@ async fn run_actors(args: Args) -> anyhow::Result<()> {
         let key = format!("account-{}", i % args.actor_keys);
         handles.push(tokio::spawn(async move {
             let mut attempts = 0u32;
+            let mut errors: Vec<String> = Vec::new();
             loop {
                 attempts += 1;
                 match client
@@ -388,11 +389,11 @@ async fn run_actors(args: Args) -> anyhow::Result<()> {
                     )
                     .await
                 {
-                    Ok(_) => return (id, attempts, None),
+                    Ok(_) => return (id, attempts, None, errors),
                     Err(e) if Instant::now() >= deadline => {
-                        return (id, attempts, Some(e.to_string()))
+                        return (id, attempts, Some(e.to_string()), errors);
                     }
-                    Err(_) => {}
+                    Err(e) => errors.push(e.to_string()),
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -402,8 +403,14 @@ async fn run_actors(args: Args) -> anyhow::Result<()> {
     let mut answered = 0usize;
     let mut unanswered: Vec<(String, String)> = Vec::new();
     let mut attempts_of: HashMap<String, u32> = HashMap::new();
+    // Why invokes were retried, by message: what a disruption cost callers.
+    let mut retry_errors: HashMap<String, usize> = HashMap::new();
     for h in handles {
-        let (id, attempts, error) = h.await.context("invoke task")?;
+        let (id, attempts, error, errors) = h.await.context("invoke task")?;
+        for e in errors {
+            let reason: String = e.chars().take(120).collect();
+            *retry_errors.entry(reason).or_insert(0) += 1;
+        }
         match error {
             None => answered += 1,
             Some(error) => unanswered.push((id.clone(), error)),
@@ -442,6 +449,11 @@ async fn run_actors(args: Args) -> anyhow::Result<()> {
     println!("  duplicate runs       : {}", duplicates.len());
     println!("  re-run after a retry : {rerun_after_retry}");
     println!("  overlapping runs     : {overlaps}");
+    let mut reasons: Vec<(&String, &usize)> = retry_errors.iter().collect();
+    reasons.sort_by(|a, b| b.1.cmp(a.1));
+    for (reason, n) in reasons.iter().take(3) {
+        println!("  retried because      : {n} x {reason}");
+    }
     println!(
         "  wall clock           : {:.2}s  (~{:.0} operations/sec)",
         elapsed.as_secs_f64(),
@@ -483,9 +495,16 @@ async fn run_actors(args: Args) -> anyhow::Result<()> {
         println!("\nACTOR STRESS: FAIL");
         std::process::exit(1);
     }
-    println!(
-        "\nACTOR STRESS: PASS — {} operations ran once each, one per instance at a time",
-        args.actors
-    );
+    if overlaps > 0 {
+        println!(
+            "\nACTOR STRESS: PASS — {} operations ran once each ({overlaps} overlapped, allowed)",
+            args.actors
+        );
+    } else {
+        println!(
+            "\nACTOR STRESS: PASS — {} operations ran once each, one per instance at a time",
+            args.actors
+        );
+    }
     Ok(())
 }
