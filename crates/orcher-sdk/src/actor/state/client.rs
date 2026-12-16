@@ -92,6 +92,12 @@ pub struct ActorStateClient {
 
     /// Keyed by `{actor_name}:{key}:{state_key}`; `None` when caching is disabled.
     cache: Option<Arc<Cache<String, Vec<u8>>>>,
+
+    /// The operation this client reads and writes for, named on every write
+    /// so the engine owning the instance can refuse one from an operation it
+    /// is no longer running; empty outside an operation.
+    #[cfg_attr(not(feature = "auto-register"), allow(dead_code))]
+    operation_id: String,
 }
 
 /// Where state is actually stored.
@@ -129,6 +135,7 @@ impl ActorStateClient {
             backend: StateBackend::Mock(MockStateBackend::new()),
             config: ActorStateClientConfig::default(),
             cache: None, // Cache disabled so tests always observe the backend.
+            operation_id: String::new(),
         }
     }
 
@@ -151,7 +158,27 @@ impl ActorStateClient {
             backend: StateBackend::Host(host),
             config,
             cache,
+            operation_id: String::new(),
         }
+    }
+
+    /// The same client, writing on behalf of operation `operation_id`.
+    #[cfg(feature = "auto-register")]
+    pub(crate) fn for_operation(mut self, operation_id: impl Into<String>) -> Self {
+        self.operation_id = operation_id.into();
+        self
+    }
+
+    /// The host's scope for an access to instance `key` of `actor_name`.
+    #[cfg(feature = "auto-register")]
+    fn scope(
+        &self,
+        actor_name: &str,
+        key: &str,
+        execution_id: &str,
+    ) -> orcher_sdk_core::StateScope {
+        orcher_sdk_core::StateScope::new(actor_name, key, execution_id)
+            .with_operation_id(self.operation_id.clone())
     }
 
     /// Creates a test client over an existing in-memory backend.
@@ -163,6 +190,7 @@ impl ActorStateClient {
             backend: StateBackend::Mock(backend),
             config: ActorStateClientConfig::default(),
             cache: None,
+            operation_id: String::new(),
         }
     }
 
@@ -208,7 +236,7 @@ impl ActorStateClient {
             }
             #[cfg(feature = "auto-register")]
             StateBackend::Host(host) => {
-                let scope = orcher_sdk_core::StateScope::new(actor_name, key, _execution_id);
+                let scope = self.scope(actor_name, key, _execution_id);
                 match host
                     .get_actor_state(&scope, state_key)
                     .await
@@ -265,7 +293,7 @@ impl ActorStateClient {
             }
             #[cfg(feature = "auto-register")]
             StateBackend::Host(host) => {
-                let scope = orcher_sdk_core::StateScope::new(actor_name, key, _execution_id);
+                let scope = self.scope(actor_name, key, _execution_id);
                 match host
                     .get_actor_state(&scope, state_key)
                     .await
@@ -317,7 +345,7 @@ impl ActorStateClient {
             }
             #[cfg(feature = "auto-register")]
             StateBackend::Host(host) => {
-                let scope = orcher_sdk_core::StateScope::new(actor_name, key, _execution_id);
+                let scope = self.scope(actor_name, key, _execution_id);
                 host.set_actor_state(&scope, state_key, value_bytes.clone(), _expected_version)
                     .await
                     .map_err(|e| Error::Actor(format!("Failed to set state: {e}")))?;
@@ -359,7 +387,7 @@ impl ActorStateClient {
             }
             #[cfg(feature = "auto-register")]
             StateBackend::Host(host) => {
-                let scope = orcher_sdk_core::StateScope::new(actor_name, key, _execution_id);
+                let scope = self.scope(actor_name, key, _execution_id);
                 host.delete_actor_state(&scope, state_key)
                     .await
                     .map_err(|e| Error::Network(format!("DeleteState failed: {e}")))
@@ -401,7 +429,7 @@ impl ActorStateClient {
             }
             #[cfg(feature = "auto-register")]
             StateBackend::Host(host) => {
-                let scope = orcher_sdk_core::StateScope::new(actor_name, key, _execution_id);
+                let scope = self.scope(actor_name, key, _execution_id);
                 host.actor_state_keys(&scope, prefix.unwrap_or_default())
                     .await
                     .map_err(|e| Error::Network(format!("ListStateKeys failed: {e}")))
@@ -435,6 +463,7 @@ impl Clone for ActorStateClient {
             },
             config: self.config.clone(),
             cache: self.cache.clone(),
+            operation_id: self.operation_id.clone(),
         }
     }
 }

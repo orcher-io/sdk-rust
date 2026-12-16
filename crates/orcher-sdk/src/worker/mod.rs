@@ -851,7 +851,10 @@ async fn run_actor_operation(
         shared = operation.mode == ActorMode::Shared as i32,
         "Executing actor operation"
     );
-    let state = Arc::new(crate::actor::ActorStateClient::from_host(host.clone()));
+    let state = Arc::new(
+        crate::actor::ActorStateClient::from_host(host.clone())
+            .for_operation(&operation.operation_id),
+    );
     let context = crate::actor::ActorContextBuilder::new(
         crate::actor::ActorKey::new(operation.actor_name.clone(), operation.key.clone()),
         state,
