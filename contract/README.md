@@ -8,17 +8,24 @@ workflow, reports a task failure wrongly, or ignores an option.
 The assertions are purely client-observable (a workflow's terminal status and
 the JSON it returns), and the workflow catalog has the same names in every
 Orcher SDK, so the same `scenarios.json` drives the Rust, Python and TypeScript
-workers unchanged.
+workers unchanged, and one judge, orcher-verify, checks them all.
 
 ## Layout
 
-- `scenarios.json`: the language-independent contract. Each scenario names a
-  catalog workflow, an `input`, and the `expect`ed terminal `status` and
-  returned `result`. The other SDKs keep a synced copy of this file.
-- `src/catalog.rs`: the workflows and tasks this worker serves. Each workflow
-  returns a JSON result describing the durable behavior it observed.
-- `src/main.rs`: the driver. It starts the worker, runs every scenario against
-  the engine, checks the outcome, and exits non-zero on any failure.
+The scenarios and their judgement are sdk-core's: `verify/scenarios.json` in
+sdk-core holds every scenario, and orcher-verify (sdk-core's `verify/`) runs
+them against this SDK's worker. This directory holds what is this SDK's own:
+
+- `src/catalog.rs`: the workflows and tasks this worker serves, by the names
+  `verify/scenarios.json` uses. Each workflow returns a JSON result
+  describing the durable behavior it observed.
+- `src/main.rs`: the driver. It starts the worker, has orcher-verify run the
+  shared scenarios against it, then runs the scenarios orcher-verify skips
+  because they need workers of this harness's own, and checks the worker's
+  wire metrics. It exits non-zero on any failure.
+- `harness-scenarios.json`: those harness-only scenarios
+  (`cancel_queued_task`, `worker_crash`), copied from sdk-core's file.
+- `orcher-verify.rev`: the sdk-core commit orcher-verify is installed from.
 - `src/bin/`: standalone checks that do not fit the scenario format
   (`long_wait`, `stress`, `tenancy`).
 
@@ -48,17 +55,20 @@ Then, from the repository root:
 
 ```bash
 ./contract/run.sh
-# or directly:
-cargo run -p orcher-contract -- --server-url http://localhost:50051
 ```
+
+`run.sh` installs orcher-verify from sdk-core at the commit
+`orcher-verify.rev` names, under `ORCHER_VERIFY_ROOT` (default
+`~/.cache/orcher-verify`), the first time it runs; it needs cargo. Set
+`ORCHER_VERIFY` to an orcher-verify binary to use that one instead.
 
 ## Adding a scenario
 
-1. Add the workflow (and any tasks) to `src/catalog.rs`, returning a JSON
-   result that encodes the behavior under test. Use the same names and result
-   shapes in the other SDKs' catalogs.
-2. Add an entry to `scenarios.json` with the expected terminal status and
-   result.
+1. Add it to sdk-core's `verify/scenarios.json`, with orcher-verify's
+   judgement if it needs a new kind.
+2. Add the workflow (and any tasks) to `src/catalog.rs` here, and to the
+   other SDKs' catalogs, with the same names and result shapes.
+3. Move `orcher-verify.rev` to the sdk-core commit that has it.
 
 Result matching is structural: a scenario asserts only the fields it lists, and
 extra fields in the actual result are ignored. A scenario with `result_exact`

@@ -4,7 +4,7 @@
 //! tasks. Each workflow returns a JSON result describing the durable behavior it
 //! observed, so the harness asserts on a client-observable outcome and never
 //! inspects engine internals. Keep names and result shapes in step with the
-//! other SDKs and with `scenarios.json`.
+//! other SDKs and with sdk-core's `verify/scenarios.json`.
 
 use orcher_sdk::error::{Error, TaskError, WorkflowError};
 use orcher_sdk::prelude::*;
