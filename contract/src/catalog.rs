@@ -808,6 +808,66 @@ pub async fn outlive_heartbeat_timeout(
     ctx.execute_task(sleep_past_heartbeat_timeout, input).await
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct HeartbeatInput {
+    pub beats: u32,
+    pub interval_ms: u64,
+}
+
+/// What a task that heartbeated from its own code saw.
+#[derive(Serialize, Deserialize)]
+pub struct HeartbeatsSent {
+    pub runs: u32,
+    pub beats_sent: u32,
+    pub heartbeat_timeout_secs: Option<u64>,
+}
+
+/// The progress `report_progress` sends with each heartbeat.
+#[derive(Serialize, Deserialize)]
+pub struct Progress {
+    pub done: u32,
+    pub of: u32,
+}
+
+/// Heartbeats `{done, of}` from its own code `beats` times, `interval_ms`
+/// apart, under a 2-second heartbeat timeout, and says how many of those
+/// calls succeeded and how many times it has run for its workflow. Sleeps
+/// after each heartbeat, the last one included, so the last details are sent
+/// before it returns.
+#[task(retry = 1, heartbeat_timeout = 2)]
+pub async fn report_progress(ctx: TaskContext, input: HeartbeatInput) -> Result<HeartbeatsSent> {
+    let runs = {
+        let mut runs = RUNS.lock().unwrap_or_else(|p| p.into_inner());
+        let n = runs.entry(ctx.workflow_id().to_string()).or_default();
+        *n += 1;
+        *n
+    };
+    let mut beats_sent = 0;
+    for done in 1..=input.beats {
+        ctx.heartbeat_with_details(Some(Progress {
+            done,
+            of: input.beats,
+        }))
+        .await?;
+        beats_sent += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(input.interval_ms)).await;
+    }
+    Ok(HeartbeatsSent {
+        runs,
+        beats_sent,
+        heartbeat_timeout_secs: ctx.heartbeat_timeout().map(|t| t.as_secs()),
+    })
+}
+
+/// Runs a task that heartbeats from its own code past its heartbeat timeout.
+#[workflow]
+pub async fn heartbeat_from_code(
+    ctx: WorkflowContext,
+    input: HeartbeatInput,
+) -> Result<HeartbeatsSent> {
+    ctx.execute_task(report_progress, input).await
+}
+
 /// What the task that outlived its worker saw.
 #[derive(Serialize, Deserialize)]
 pub struct SurvivedWorkerDeath {
