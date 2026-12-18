@@ -478,8 +478,10 @@ where
             ))
         })?;
 
-        // The result is sent to the engine for journaling when the run completes
-        // (see extract_closure_commands).
+        // The result goes to the engine for journaling with the activation's
+        // answer (see extract_closure_commands), and ahead of it now, where the
+        // engine records it at once, so a crash later in the activation does
+        // not run the closure again.
         {
             let mut state = ctx.state.lock().unwrap();
             state
@@ -487,6 +489,7 @@ where
                 .insert(step_id.clone(), result_bytes);
             state.step_type_map.insert(step_id.clone(), 1); // 1 = Closure
         }
+        ctx.step_finished();
 
         tracing::info!(
             step_id = %step_id,

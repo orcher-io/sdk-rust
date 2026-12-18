@@ -165,7 +165,14 @@ pub struct WorkflowContext {
     /// Told when a step begins to wait or a closure ends: what drives the code looks
     /// again then.
     stirred: Arc<tokio::sync::Notify>,
+    /// Told when an inline step finishes, to hand its result over at once.
+    step_finished: Arc<std::sync::OnceLock<StepFinished>>,
 }
+
+/// Hands the calls a context's code has made so far to the worker when an
+/// inline step finishes, so the step's result is recorded before the
+/// activation ends.
+pub(crate) type StepFinished = Arc<dyn Fn(&WorkflowContext) + Send + Sync>;
 
 /// What an update handler registered on a context returns.
 pub(crate) type UpdateFuture =
@@ -396,6 +403,7 @@ impl Clone for WorkflowContext {
             time: self.time.clone(),
             state: Arc::clone(&self.state),
             stirred: Arc::clone(&self.stirred),
+            step_finished: Arc::clone(&self.step_finished),
         }
     }
 }
@@ -465,6 +473,7 @@ impl WorkflowContext {
             time: workflow_time,
             state: Arc::new(Mutex::new(context_state)),
             stirred: Arc::new(tokio::sync::Notify::new()),
+            step_finished: Arc::new(std::sync::OnceLock::new()),
         };
 
         ctx.register_automatic_queries();
@@ -560,6 +569,29 @@ impl WorkflowContext {
     pub(crate) fn take_commands(&self) -> Vec<WorkflowCommand> {
         let mut state = self.state.lock().unwrap();
         std::mem::take(&mut state.commands)
+    }
+
+    /// The commands issued so far, left in place.
+    pub(crate) fn commands_so_far(&self) -> Vec<WorkflowCommand> {
+        self.state.lock().unwrap().commands.clone()
+    }
+
+    /// The steps reached so far, left in place.
+    pub(crate) fn reached_so_far(&self) -> Vec<ReachedStep> {
+        self.state.lock().unwrap().reached_steps.clone()
+    }
+
+    /// Have `hook` told whenever an inline step finishes; the first one set
+    /// stays.
+    pub(crate) fn on_step_finished(&self, hook: StepFinished) {
+        let _ = self.step_finished.set(hook);
+    }
+
+    /// An inline step finished: its result is handed over now.
+    pub(crate) fn step_finished(&self) {
+        if let Some(hook) = self.step_finished.get() {
+            hook(self);
+        }
     }
 
     /// The code reached the step of this kind with this id; see
