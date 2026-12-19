@@ -76,7 +76,7 @@ fn parse_memory_size(size_str: &str) -> u64 {
 /// Generates the `inventory` registration for a task.
 ///
 /// The registration inserts the task handler into the worker registry and records the
-/// task's retry policy and declared limits (`timeout`, `heartbeat_timeout`) in
+/// task's retry policy and declared limits (`timeout`, `heartbeat_timeout`, `priority`) in
 /// process-global registries. The other task attributes have no effect: the task macros
 /// warn about each one, and reject `namespace`.
 ///
@@ -118,6 +118,11 @@ pub fn generate_sdk_task_registration(
     let timeout_seconds = attrs
         .timeout
         .map(|t| quote! { Some(#t) })
+        .unwrap_or_else(|| quote! { None });
+
+    let priority = attrs
+        .priority
+        .map(|p| quote! { Some(#p) })
         .unwrap_or_else(|| quote! { None });
 
     let heartbeat_timeout_seconds = attrs
@@ -196,6 +201,7 @@ pub fn generate_sdk_task_registration(
                 orcher_sdk::worker::registration::DeclaredTaskLimits {
                     timeout_secs: #timeout_seconds,
                     heartbeat_timeout_secs: #heartbeat_timeout_seconds,
+                    priority: #priority,
                 },
             );
         }

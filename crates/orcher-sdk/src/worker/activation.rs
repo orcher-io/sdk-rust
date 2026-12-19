@@ -630,6 +630,7 @@ pub(crate) fn kernel_command(
                     .into_iter()
                     .map(|(name, value)| (name, data(value)))
                     .collect(),
+                priority: task.priority,
                 ..Default::default()
             }),
         ),
@@ -1524,6 +1525,59 @@ mod tests {
         assert_eq!(policy_of(child(None)), None);
         assert_eq!(policy_of(restart(Some(policy))), Some(expected));
         assert_eq!(policy_of(restart(None)), None);
+    }
+
+    /// A task's priority, declared on `#[task(priority = ..)]` or set on the
+    /// call's options, reaches the kernel's `RunTask`; a task with neither
+    /// goes out at 0.
+    #[tokio::test]
+    async fn a_tasks_priority_reaches_the_kernel() {
+        use crate::worker::registration::{register_task_limits, DeclaredTaskLimits};
+        register_task_limits(
+            "urgent_refund",
+            DeclaredTaskLimits {
+                priority: Some(7),
+                ..Default::default()
+            },
+        );
+        let ctx = WorkflowContext::new(
+            WorkflowExecution {
+                workflow_id: "order-7".into(),
+                run_id: "run-1".into(),
+                workflow_type: "checkout".into(),
+                attempt: 1,
+                namespace: "contract".into(),
+                task_queue: "orders".into(),
+            },
+            false,
+            "1.0".into(),
+        );
+        let _: crate::Result<u32> =
+            crate::workflow::drive(&ctx, ctx.execute_task("urgent_refund", 1)).await;
+        let _: crate::Result<u32> =
+            crate::workflow::drive(&ctx, ctx.execute_task("plain_refund", 2)).await;
+        #[allow(deprecated)]
+        let _: crate::Result<u32> = crate::workflow::drive(
+            &ctx,
+            ctx.execute_task_with_options(
+                "urgent_refund",
+                3,
+                crate::workflow::TaskOptions::default().with_priority(9),
+            ),
+        )
+        .await;
+
+        let priorities: Vec<u32> = ctx
+            .take_commands()
+            .into_iter()
+            .map(
+                |issued| match kernel_command(issued, "orders", false).what {
+                    Some(command::What::RunTask(task)) => task.priority,
+                    other => panic!("{other:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(priorities, [7, 0, 9]);
     }
 
     /// A run the engine bound to the kernel's step-id scheme, with history

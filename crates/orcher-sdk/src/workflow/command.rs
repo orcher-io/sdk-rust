@@ -86,6 +86,10 @@ pub struct ScheduleTaskCommand {
 
     /// Custom headers passed to the task.
     pub headers: Vec<(String, Vec<u8>)>,
+
+    /// Dispatch priority among the queue's waiting tasks; higher first, 0 the
+    /// default.
+    pub priority: u32,
 }
 
 /// Retry policy sent with a scheduled task.
@@ -382,6 +386,7 @@ mod tests {
             queue_timeout: None,
             retry_policy: None,
             headers: vec![],
+            priority: 0,
         });
         assert_eq!(task.command_type(), "ScheduleTask");
     }

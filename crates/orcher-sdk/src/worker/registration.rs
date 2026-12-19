@@ -424,6 +424,8 @@ pub struct DeclaredTaskLimits {
     pub timeout_secs: Option<u64>,
     /// How long the task may go between heartbeats, in seconds.
     pub heartbeat_timeout_secs: Option<u64>,
+    /// Dispatch priority among the queue's waiting tasks; higher starts first.
+    pub priority: Option<u32>,
 }
 
 /// Limits declared on `#[task]`, keyed by task name. Tasks that declare none are
@@ -443,7 +445,10 @@ fn task_limits_registry(
 /// declared with `#[task(timeout = 77)]` would be scheduled with the default
 /// timeout. Declaring no limits is a no-op.
 pub fn register_task_limits(name: impl Into<String>, limits: DeclaredTaskLimits) {
-    if limits.timeout_secs.is_none() && limits.heartbeat_timeout_secs.is_none() {
+    if limits.timeout_secs.is_none()
+        && limits.heartbeat_timeout_secs.is_none()
+        && limits.priority.is_none()
+    {
         return;
     }
     if let Ok(mut map) = task_limits_registry().write() {

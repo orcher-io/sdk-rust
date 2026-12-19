@@ -264,6 +264,8 @@ where
             queue_timeout: None,
             retry_policy: Some(retry_policy),
             headers: vec![],
+            // Declared on `#[task(priority = ..)]`; 0 without one.
+            priority: declared.and_then(|d| d.priority).unwrap_or(0),
         };
 
         // Mark the step as a task so its result is not recorded as a closure.

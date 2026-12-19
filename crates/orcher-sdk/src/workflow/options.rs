@@ -62,6 +62,13 @@ pub struct TaskOptions {
     /// `None`, the default, means it waits as long as needed. This is separate
     /// from `timeout`, which covers only the run itself.
     pub queue_timeout: Option<Duration>,
+
+    /// Dispatch priority among the queue's waiting tasks; higher starts first.
+    ///
+    /// `None`, the default, is priority 0. A retry keeps its task's priority.
+    /// Priority only orders waiting tasks, never the run's own history, so it
+    /// may change between deploys.
+    pub priority: Option<u32>,
 }
 
 impl TaskOptions {
@@ -92,6 +99,12 @@ impl TaskOptions {
     /// Sets how long the task may wait in its queue before a worker starts it.
     pub fn with_queue_timeout(mut self, timeout: Duration) -> Self {
         self.queue_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets the dispatch priority; higher starts first among waiting tasks.
+    pub fn with_priority(mut self, priority: u32) -> Self {
+        self.priority = Some(priority);
         self
     }
 }
