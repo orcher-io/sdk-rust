@@ -62,6 +62,7 @@ pub use registry::Registry;
 pub use runtime::{ExecutionRuntime, RuntimeConfig, RuntimeStats};
 
 use crate::interceptor::InterceptorChain;
+use tracing::Instrument;
 
 use crate::error::{Error, Result};
 
@@ -707,13 +708,15 @@ async fn run_workflows(
                 &namespace,
                 &run.task_queue,
             );
-            interceptors.before_execution(&ictx);
+            let span = interceptors.execution_span(&ictx);
+            span.in_scope(|| interceptors.before_execution(&ictx));
             let start = std::time::Instant::now();
             let answer = runtime
                 .run_activation_reporting(activation, host.clone())
+                .instrument(span.clone())
                 .await;
             let duration_ms = start.elapsed().as_millis() as u64;
-            match &answer.outcome {
+            span.in_scope(|| match &answer.outcome {
                 Some(run_activation_result::Outcome::Commands(_)) => {
                     interceptors.after_execution(&ictx, duration_ms)
                 }
@@ -724,7 +727,8 @@ async fn run_workflows(
                     interceptors.on_error(&ictx, &error.message, duration_ms)
                 }
                 None => interceptors.on_error(&ictx, "no outcome", duration_ms),
-            }
+            });
+            drop(span);
             if let Err(e) = host.complete_activation(&answer.encode_to_vec()).await {
                 tracing::error!(error = %e, "Failed to hand the workflow activation's answer back");
             }
@@ -780,16 +784,21 @@ async fn run_tasks(
                 &namespace,
                 &task_queue,
             );
-            interceptors.before_execution(&ictx);
+            let span = interceptors.execution_span(&ictx);
+            span.in_scope(|| interceptors.before_execution(&ictx));
             let start = std::time::Instant::now();
-            let outcome = runtime.execute_assignment(assignment, &host).await;
+            let outcome = runtime
+                .execute_assignment(assignment, &host)
+                .instrument(span.clone())
+                .await;
             let duration_ms = start.elapsed().as_millis() as u64;
-            match &outcome.result {
+            span.in_scope(|| match &outcome.result {
                 Some(task_outcome::Result::Failure(failure)) => {
                     interceptors.on_error(&ictx, &failure.message, duration_ms)
                 }
                 _ => interceptors.after_execution(&ictx, duration_ms),
-            }
+            });
+            drop(span);
             if let Err(e) = host.complete_task(&outcome.encode_to_vec()).await {
                 tracing::error!(error = %e, "Failed to report the task's outcome");
             }
