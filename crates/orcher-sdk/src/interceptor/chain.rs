@@ -1,6 +1,8 @@
 //! Interceptor chain that manages and invokes multiple interceptors.
 
+use super::TracingInterceptor;
 use orcher_sdk_core::interceptor::{InterceptorContext, InterceptorHook};
+use std::any::Any;
 use std::sync::Arc;
 
 /// A chain of interceptors invoked in order for each execution.
@@ -11,6 +13,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct InterceptorChain {
     interceptors: Vec<Arc<dyn InterceptorHook>>,
+    /// A [`TracingInterceptor`] was added: executions run in its span.
+    spans: bool,
 }
 
 impl InterceptorChain {
@@ -18,11 +22,15 @@ impl InterceptorChain {
     pub fn new() -> Self {
         Self {
             interceptors: Vec::new(),
+            spans: false,
         }
     }
 
     /// Add an interceptor to the chain.
     pub fn add(&mut self, interceptor: impl InterceptorHook + 'static) {
+        if (&interceptor as &dyn Any).is::<TracingInterceptor>() {
+            self.spans = true;
+        }
         self.interceptors.push(Arc::new(interceptor));
     }
 
@@ -39,6 +47,17 @@ impl InterceptorChain {
     /// Number of interceptors in the chain.
     pub fn len(&self) -> usize {
         self.interceptors.len()
+    }
+
+    /// The span an execution runs in: an `orcher.execution` span when a
+    /// [`TracingInterceptor`] was added, else a disabled one. The worker runs
+    /// the execution, and the hooks around it, inside this span.
+    pub fn execution_span(&self, ctx: &InterceptorContext) -> tracing::Span {
+        if self.spans {
+            super::tracing_interceptor::execution_span(ctx)
+        } else {
+            tracing::Span::none()
+        }
     }
 
     /// Call `before_execution` on all interceptors (in order).
@@ -159,5 +178,175 @@ mod tests {
         let debug = format!("{:?}", chain);
         assert!(debug.contains("logging"));
         assert!(debug.contains("metrics"));
+    }
+
+    /// What a subscriber saw: the spans opened and closed, and for each
+    /// event, the span it was emitted in.
+    #[derive(Default)]
+    struct Seen {
+        log: std::sync::Mutex<Vec<String>>,
+    }
+
+    struct Recorder(Arc<Seen>);
+
+    impl<S> tracing_subscriber::Layer<S> for Recorder
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::span::Id,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            self.0
+                .log
+                .lock()
+                .unwrap()
+                .push(format!("open {}", attrs.metadata().name()));
+        }
+
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let parent = ctx
+                .event_span(event)
+                .map(|span| span.name().to_string())
+                .unwrap_or_else(|| "none".to_string());
+            let mut message = String::new();
+            struct Message<'a>(&'a mut String);
+            impl tracing::field::Visit for Message<'_> {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        *self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            event.record(&mut Message(&mut message));
+            self.0
+                .log
+                .lock()
+                .unwrap()
+                .push(format!("event {message} in {parent}"));
+        }
+
+        fn on_record(
+            &self,
+            _id: &tracing::span::Id,
+            values: &tracing::span::Record<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Fields<'a>(&'a mut Vec<String>);
+            impl tracing::field::Visit for Fields<'_> {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0.push(format!("record {}={value}", field.name()));
+                }
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push(format!("record {}={value:?}", field.name()));
+                }
+            }
+            values.record(&mut Fields(&mut self.0.log.lock().unwrap()));
+        }
+
+        fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+            let name = ctx
+                .span(&id)
+                .map(|s| s.name().to_string())
+                .unwrap_or_default();
+            self.0.log.lock().unwrap().push(format!("close {name}"));
+        }
+    }
+
+    /// Runs `work` the way the worker runs an execution: inside the chain's
+    /// span, with the hooks around it.
+    async fn run_like_the_worker(
+        chain: &InterceptorChain,
+        work: impl std::future::Future<Output = ()>,
+    ) {
+        use tracing::Instrument;
+        let ctx = InterceptorContext::task("task-1", "charge", 2, "default", "payments");
+        let span = chain.execution_span(&ctx);
+        span.in_scope(|| chain.before_execution(&ctx));
+        work.instrument(span.clone()).await;
+        span.in_scope(|| chain.after_execution(&ctx, 5));
+        drop(span);
+    }
+
+    #[test]
+    fn a_tracing_interceptor_keeps_its_span_open_for_the_whole_execution() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let seen = Arc::new(Seen::default());
+        let subscriber = tracing_subscriber::registry().with(Recorder(Arc::clone(&seen)));
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        let mut chain = InterceptorChain::new();
+        chain.add(TracingInterceptor::new());
+        tokio_test::block_on(run_like_the_worker(&chain, async {
+            tokio::task::yield_now().await;
+            tracing::info!("charging the card");
+        }));
+
+        let log = seen.log.lock().unwrap().clone();
+        assert_eq!(
+            log,
+            vec![
+                "open orcher.execution",
+                "event Execution started in orcher.execution",
+                "event charging the card in orcher.execution",
+                "event Execution completed in orcher.execution",
+                "close orcher.execution",
+            ],
+        );
+    }
+
+    #[test]
+    fn without_a_tracing_interceptor_executions_run_in_no_span() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let seen = Arc::new(Seen::default());
+        let subscriber = tracing_subscriber::registry().with(Recorder(Arc::clone(&seen)));
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        let mut chain = InterceptorChain::new();
+        chain.add(CountingInterceptor::new("counting"));
+        tokio_test::block_on(run_like_the_worker(&chain, async {
+            tracing::info!("charging the card");
+        }));
+
+        let log = seen.log.lock().unwrap().clone();
+        assert_eq!(log, vec!["event charging the card in none"]);
+    }
+
+    #[test]
+    fn a_failed_execution_records_its_error_on_the_span() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let seen = Arc::new(Seen::default());
+        let subscriber = tracing_subscriber::registry().with(Recorder(Arc::clone(&seen)));
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        let mut chain = InterceptorChain::new();
+        chain.add(TracingInterceptor::new());
+        let ctx = InterceptorContext::task("task-1", "charge", 1, "default", "payments");
+        let span = chain.execution_span(&ctx);
+        span.in_scope(|| chain.on_error(&ctx, "card declined", 5));
+        drop(span);
+        let log = seen.log.lock().unwrap().clone();
+        assert!(
+            log.contains(&"record error=card declined".to_string()),
+            "{log:?}"
+        );
+        assert!(
+            log.contains(&"event Execution failed in orcher.execution".to_string()),
+            "{log:?}"
+        );
     }
 }
