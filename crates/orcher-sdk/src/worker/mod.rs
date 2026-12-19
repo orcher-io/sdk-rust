@@ -709,7 +709,9 @@ async fn run_workflows(
             );
             interceptors.before_execution(&ictx);
             let start = std::time::Instant::now();
-            let answer = runtime.run_activation(activation).await;
+            let answer = runtime
+                .run_activation_reporting(activation, host.clone())
+                .await;
             let duration_ms = start.elapsed().as_millis() as u64;
             match &answer.outcome {
                 Some(run_activation_result::Outcome::Commands(_)) => {

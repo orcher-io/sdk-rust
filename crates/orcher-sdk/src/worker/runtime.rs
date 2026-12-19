@@ -156,8 +156,12 @@ impl ExecutionRuntime {
     pub(crate) async fn execute_activation(
         &self,
         activation: orcher_proto::kernel::v1::RunActivation,
+        step_finished: Option<crate::workflow::StepFinished>,
     ) -> std::result::Result<(Produced, Vec<ReachedStep>), String> {
         let loaded = crate::worker::activation::load(activation, &self.config.namespace)?;
+        if let Some(hook) = step_finished {
+            loaded.ctx.on_step_finished(hook);
+        }
         let execution = loaded.ctx.execution().clone();
         self.workflows_executed.fetch_add(1, Ordering::Relaxed);
 
@@ -278,7 +282,7 @@ impl ExecutionRuntime {
     /// Every command the code issued in this activation, the closures that
     /// ran first, as the kernel protocol carries them.
     fn issued_commands(&self, ctx: &WorkflowContext, task_queue: &str) -> Vec<Command> {
-        let mut issued = self.closure_result_commands(ctx, task_queue);
+        let mut issued = closure_result_commands(ctx, task_queue);
         let kernel_ids = ctx.kernel_assigns_ids();
         issued.extend(
             ctx.take_commands()
@@ -329,42 +333,6 @@ impl ExecutionRuntime {
         }
     }
 
-    /// `RecordStepResult` commands for the closures that ran in this activation, in the
-    /// order they ran.
-    ///
-    /// They go ahead of the activation's other commands: those include any terminal
-    /// command, which must come last, and the step the workflow suspended on, which it
-    /// issued after the closures had finished. A closure command that cannot be
-    /// converted is logged and skipped.
-    fn closure_result_commands(&self, ctx: &WorkflowContext, task_queue: &str) -> Vec<Command> {
-        let mut closure_commands = match extract_closure_commands(ctx) {
-            Ok(cmds) => cmds,
-            Err(e) => {
-                tracing::warn!(error = %e, "Failed to extract closure commands");
-                return Vec::new();
-            }
-        };
-        // Extracted from a map; a closure's step id ends in its step number, after
-        // `_` for this SDK's own ids and `-` for the kernel's.
-        closure_commands.sort_by_key(|cmd| {
-            cmd.step_name
-                .rsplit(['_', '-'])
-                .next()
-                .and_then(|n| n.parse::<u64>().ok())
-                .unwrap_or(u64::MAX)
-        });
-        closure_commands
-            .into_iter()
-            .map(|cmd| {
-                kernel_command(
-                    WorkflowCommand::RecordStepResult(cmd),
-                    task_queue,
-                    ctx.kernel_assigns_ids(),
-                )
-            })
-            .collect()
-    }
-
     fn handle_workflow_suspension(
         &self,
         ctx: WorkflowContext,
@@ -384,7 +352,7 @@ impl ExecutionRuntime {
         // reported only on completion is not in the journal the next activation
         // replays, so the closure would run again on every activation until the
         // workflow finished.
-        let mut issued = self.closure_result_commands(&ctx, task_queue);
+        let mut issued = closure_result_commands(&ctx, task_queue);
         let kernel_ids = ctx.kernel_assigns_ids();
         issued.extend(
             sdk_commands
@@ -667,6 +635,56 @@ fn code_failure(message: String) -> Failure {
         code: FailureCode::Application as i32,
         ..Default::default()
     }
+}
+
+/// `RecordStepResult` commands for the closures that ran in this activation, in the
+/// order they ran.
+///
+/// They go ahead of the activation's other commands: those include any terminal
+/// command, which must come last, and the step the workflow suspended on, which it
+/// issued after the closures had finished. A closure command that cannot be
+/// converted is logged and skipped.
+fn closure_result_commands(ctx: &WorkflowContext, task_queue: &str) -> Vec<Command> {
+    let mut closure_commands = match extract_closure_commands(ctx) {
+        Ok(cmds) => cmds,
+        Err(e) => {
+            tracing::warn!(error = %e, "Failed to extract closure commands");
+            return Vec::new();
+        }
+    };
+    // Extracted from a map; a closure's step id ends in its step number, after
+    // `_` for this SDK's own ids and `-` for the kernel's.
+    closure_commands.sort_by_key(|cmd| {
+        cmd.step_name
+            .rsplit(['_', '-'])
+            .next()
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(u64::MAX)
+    });
+    closure_commands
+        .into_iter()
+        .map(|cmd| {
+            kernel_command(
+                WorkflowCommand::RecordStepResult(cmd),
+                task_queue,
+                ctx.kernel_assigns_ids(),
+            )
+        })
+        .collect()
+}
+
+/// Every durable call the code has made so far in an activation it is still
+/// running, as its answer will carry them: what the worker hands over when
+/// an inline step finishes.
+pub(crate) fn calls_so_far(ctx: &WorkflowContext, task_queue: &str) -> Vec<Command> {
+    let mut calls = closure_result_commands(ctx, task_queue);
+    let kernel_ids = ctx.kernel_assigns_ids();
+    calls.extend(
+        ctx.commands_so_far()
+            .into_iter()
+            .map(|cmd| kernel_command(cmd, task_queue, kernel_ids)),
+    );
+    calls
 }
 
 #[cfg(test)]

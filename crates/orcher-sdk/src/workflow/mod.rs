@@ -66,7 +66,7 @@ mod traits;
 pub mod update;
 
 pub use context::{drive, WorkflowContext};
-pub(crate) use context::{Called, ReachedStep, StepKind};
+pub(crate) use context::{Called, ReachedStep, StepFinished, StepKind};
 pub use executable::{ClosureExecution, Executable, TaskExecution};
 pub use execution::WorkflowExecution;
 pub use handle::ChildWorkflowHandle;

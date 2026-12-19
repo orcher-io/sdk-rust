@@ -768,3 +768,52 @@ async fn is_replaying_reports_each_point_as_new_exactly_once() {
         "a point reads as new on the activation that first reaches it, and as a replay after"
     );
 }
+
+/// Each closure's result is handed over as soon as the closure finishes, with
+/// the calls made before it, as the answer will carry them: the worker hands
+/// them to the host, which sends the new results to the engine at once, so a
+/// crash later in the activation does not run the closure again
+/// (sdk-core#190). The answer still carries every call.
+#[tokio::test]
+async fn each_finished_closure_is_handed_over_with_the_calls_before_it() {
+    let handler: WorkflowHandlerFn = Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let first: u32 = ctx.execute("first", || async { Ok(1u32) }).await?;
+            let second: u32 = ctx.execute("second", || async { Ok(2u32) }).await?;
+            output_of(first + second)
+        })
+    });
+    let runtime = runtime_with(handler).await;
+    let engine = FakeEngine::new();
+    let activation = resolved(&engine.activation());
+
+    let handed: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let seen = Arc::clone(&handed);
+    let hook: crate::workflow::StepFinished = Arc::new(move |ctx| {
+        let calls = crate::worker::runtime::calls_so_far(ctx, "orders");
+        seen.lock().unwrap().push(
+            calls
+                .iter()
+                .filter(|c| matches!(c.what, Some(command::What::RecordValue(_))))
+                .map(|c| c.step_id.clone())
+                .collect(),
+        );
+    });
+    let (produced, _) = runtime
+        .execute_activation(activation, Some(hook))
+        .await
+        .expect("the activation runs");
+
+    let handed = handed.lock().unwrap().clone();
+    assert_eq!(handed.len(), 2, "{handed:?}");
+    assert_eq!(handed[0].len(), 1);
+    assert_eq!(handed[1].len(), 2);
+    assert_eq!(handed[1][0], handed[0][0], "in issue order");
+    let answered: Vec<String> = produced
+        .issued
+        .iter()
+        .filter(|c| matches!(c.what, Some(command::What::RecordValue(_))))
+        .map(|c| c.step_id.clone())
+        .collect();
+    assert_eq!(answered, handed[1]);
+}

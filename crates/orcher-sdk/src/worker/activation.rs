@@ -84,8 +84,46 @@ impl ExecutionRuntime {
     /// Runs one workflow activation, as the kernel protocol carries it, and
     /// answers it.
     pub(crate) async fn run_activation(&self, activation: RunActivation) -> RunActivationResult {
+        self.run_activation_with(activation, None).await
+    }
+
+    /// Runs one workflow activation, handing the calls made so far to `host`
+    /// whenever an inline step finishes, so the engine records the step's
+    /// result before the activation ends; and answers it.
+    pub(crate) async fn run_activation_reporting(
+        &self,
+        activation: RunActivation,
+        host: orcher_sdk_core::EncodedHost,
+    ) -> RunActivationResult {
         let activation_id = activation.activation_id.clone();
-        match self.execute_activation(activation).await {
+        let task_queue = activation
+            .run
+            .as_ref()
+            .map(|run| run.task_queue.clone())
+            .unwrap_or_default();
+        let hook: crate::workflow::StepFinished = std::sync::Arc::new(move |ctx| {
+            let so_far = answer(
+                activation_id.clone(),
+                Produced {
+                    issued: crate::worker::runtime::calls_so_far(ctx, &task_queue),
+                    ..Default::default()
+                },
+                ctx.reached_so_far(),
+            );
+            if let Err(e) = host.checkpoint_activation(&so_far.encode_to_vec()) {
+                tracing::debug!(error = %e, "The calls made so far were not handed over");
+            }
+        });
+        self.run_activation_with(activation, Some(hook)).await
+    }
+
+    async fn run_activation_with(
+        &self,
+        activation: RunActivation,
+        step_finished: Option<crate::workflow::StepFinished>,
+    ) -> RunActivationResult {
+        let activation_id = activation.activation_id.clone();
+        match self.execute_activation(activation, step_finished).await {
             Ok((produced, reached)) => answer(activation_id, produced, reached),
             Err(message) => RunActivationResult {
                 activation_id,
