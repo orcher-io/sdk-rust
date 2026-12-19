@@ -287,6 +287,29 @@ async fn invoice(ctx: WorkflowContext, customer: String) -> Result<String> {
 </details>
 
 <details>
+<summary><b>Changing a workflow</b>: runs in flight keep their path</summary>
+
+<br />
+
+Guard a change with `ctx.patched("id")`. Runs that already passed that point on the
+old code replay the old path; new runs, and runs that reach the point for the first
+time, take the new one, and the engine labels them `orcher.patch.<id>`:
+
+```rust
+#[workflow(name = "checkout")]
+async fn checkout(ctx: WorkflowContext, order: String) -> Result<String> {
+    if ctx.patched("fraud-check") {
+        let _: bool = ctx.execute_task("check_fraud", order.clone()).await?;
+    }
+    ctx.execute_task("charge", order).await
+}
+```
+
+Once no run without the label is left, drop the old branch.
+
+</details>
+
+<details>
 <summary><b>Testing</b>: run workflows in memory</summary>
 
 <br />
