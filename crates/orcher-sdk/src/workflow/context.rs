@@ -182,7 +182,10 @@ pub struct WorkflowContext {
     /// again then.
     stirred: Arc<tokio::sync::Notify>,
     /// Told when an inline step finishes, to hand its result over at once.
-    step_finished: Arc<std::sync::OnceLock<StepFinished>>,
+    step_finished: Arc<Mutex<Option<StepFinished>>>,
+    /// Moved on by each continuation of a run the worker holds between
+    /// activations: every step parked waiting looks again for its outcome.
+    woken: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 /// Hands the calls a context's code has made so far to the worker when an
@@ -345,6 +348,10 @@ pub(crate) struct ContextState {
     pub(crate) values_run: HashSet<String>,
     /// Each patch id asked in this activation, with its first answer.
     pub(crate) patch_answers: HashMap<String, bool>,
+    /// The ids of the steps reached in earlier activations of a run the worker
+    /// holds, whose code does not run them again: a later
+    /// [`patched`](WorkflowContext::patched) counts them as issued.
+    pub(crate) issued_before: HashSet<String>,
 }
 
 impl ContextState {
@@ -431,6 +438,7 @@ impl Clone for WorkflowContext {
             state: Arc::clone(&self.state),
             stirred: Arc::clone(&self.stirred),
             step_finished: Arc::clone(&self.step_finished),
+            woken: Arc::clone(&self.woken),
         }
     }
 }
@@ -494,6 +502,7 @@ impl WorkflowContext {
             recorded_steps: Vec::new(),
             values_run: HashSet::new(),
             patch_answers: HashMap::new(),
+            issued_before: HashSet::new(),
         };
 
         let ctx = Self {
@@ -504,7 +513,8 @@ impl WorkflowContext {
             time: workflow_time,
             state: Arc::new(Mutex::new(context_state)),
             stirred: Arc::new(tokio::sync::Notify::new()),
-            step_finished: Arc::new(std::sync::OnceLock::new()),
+            step_finished: Arc::new(Mutex::new(None)),
+            woken: Arc::new(tokio::sync::watch::channel(0).0),
         };
 
         ctx.register_automatic_queries();
@@ -541,12 +551,20 @@ impl WorkflowContext {
         recorded_patches: Vec<String>,
         recorded_steps: Vec<String>,
     ) -> Self {
-        {
-            let mut state = self.state.lock().unwrap();
-            state.recorded_patches = recorded_patches.into_iter().collect();
-            state.recorded_steps = recorded_steps;
-        }
+        self.set_history_marks(recorded_patches, recorded_steps);
         self
+    }
+
+    /// As [`with_history_marks`](Self::with_history_marks), in place: what a
+    /// continuation of a held run hands over.
+    pub(crate) fn set_history_marks(
+        &self,
+        recorded_patches: Vec<String>,
+        recorded_steps: Vec<String>,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        state.recorded_patches = recorded_patches.into_iter().collect();
+        state.recorded_steps = recorded_steps;
     }
 
     /// Whether the run is under the kernel's step-id scheme.
@@ -568,19 +586,24 @@ impl WorkflowContext {
         state.commands.push(command);
     }
 
-    /// Waits for a step that is not done: its outcome arrives with a later
-    /// activation, which runs the workflow's code again from the start.
+    /// Waits for a step that is not done, until something may have brought its
+    /// outcome; the step then looks for it again, and parks again if it is
+    /// not there.
     ///
-    /// Never resolves, so the code that awaits it goes no further in this
-    /// activation. Nothing is returned to the code, so an error arm around the
-    /// step does not run because the step is waiting; [`drive`] ends the
-    /// activation once the code has nothing left to run.
-    pub(crate) async fn wait<T>(&self, reason: String, pending: Vec<String>) -> Result<T> {
-        let driven = {
+    /// Its outcome arrives with a later activation. That one runs the code
+    /// again from the start, and this never returns; or, for a run the worker
+    /// holds between activations, it is a continuation, which wakes every
+    /// parked step (see [`continue_activation`](Self::continue_activation)).
+    /// Until then the code that awaits it goes no further. Nothing is
+    /// returned to the code, so an error arm around the step does not run
+    /// because the step is waiting; [`drive`] ends the activation once the
+    /// code has nothing left to run.
+    pub(crate) async fn park(&self, reason: String, pending: Vec<String>) -> Result<()> {
+        let (driven, mut woken) = {
             let mut state = self.state.lock().unwrap();
             state.progress += 1;
             state.waiting = Some((reason.clone(), pending.clone()));
-            state.driven > 0
+            (state.driven > 0, self.woken.subscribe())
         };
         if !driven {
             // Code run by hand, outside `drive`: nothing would end the wait,
@@ -591,7 +614,43 @@ impl WorkflowContext {
             }));
         }
         self.stirred.notify_one();
-        std::future::pending().await
+        if woken.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+
+    /// Takes up a run the worker held between activations, once its
+    /// continuation's outcomes are loaded: the code's steps that were waiting
+    /// look for their outcomes again, in the order they parked, as the code
+    /// next runs.
+    pub(crate) fn continue_activation(&self) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.waiting = None;
+            // What the code receives from here comes from history, as on a
+            // replay: the steps that look find it there.
+            state.replaying = true;
+            // The closures that ran are recorded now: they are not reported
+            // again with this activation's calls.
+            for step_type in state.step_type_map.values_mut() {
+                if *step_type == 1 {
+                    *step_type = 0;
+                }
+            }
+        }
+        self.woken.send_modify(|generation| *generation += 1);
+    }
+
+    /// The outcome held under `key`, if history has brought it: received, so
+    /// the workflow's clock moves to when it was journaled.
+    pub(crate) fn receive_result(&self, key: &str) -> Option<Vec<u8>> {
+        let state = self.state.lock().unwrap();
+        let result = state.pending_task_results.get(key).cloned();
+        if result.is_some() {
+            state.observe(key);
+        }
+        result
     }
 
     /// The step that last had to wait in this activation, if one did.
@@ -627,15 +686,16 @@ impl WorkflowContext {
         self.state.lock().unwrap().reached_steps.clone()
     }
 
-    /// Have `hook` told whenever an inline step finishes; the first one set
-    /// stays.
+    /// Have `hook` told whenever an inline step finishes, in place of any
+    /// hook set for an earlier activation.
     pub(crate) fn on_step_finished(&self, hook: StepFinished) {
-        let _ = self.step_finished.set(hook);
+        *self.step_finished.lock().unwrap() = Some(hook);
     }
 
     /// An inline step finished: its result is handed over now.
     pub(crate) fn step_finished(&self) {
-        if let Some(hook) = self.step_finished.get() {
+        let hook = self.step_finished.lock().unwrap().clone();
+        if let Some(hook) = hook {
             hook(self);
         }
     }
@@ -659,7 +719,15 @@ impl WorkflowContext {
     /// as non-determinism, and the activation is tried again instead of applied.
     pub(crate) fn take_reached_steps(&self) -> Vec<ReachedStep> {
         let mut state = self.state.lock().unwrap();
-        std::mem::take(&mut state.reached_steps)
+        let reached = std::mem::take(&mut state.reached_steps);
+        // Kept for a later activation of a run held between them, whose code
+        // goes on from here instead of reaching these steps again.
+        let issued = reached
+            .iter()
+            .filter(|step| step.kind != StepKind::Patch)
+            .map(|step| step.id.clone());
+        state.issued_before.extend(issued);
+        reached
     }
 
     pub(crate) fn execution(&self) -> &WorkflowExecution {
@@ -843,11 +911,18 @@ impl WorkflowContext {
 
         self.add_command(command);
 
-        self.wait(
-            format!("Task '{}' scheduled for execution", task_id),
-            vec![task_id],
-        )
-        .await
+        let reason = format!("Task '{}' scheduled for execution", task_id);
+        loop {
+            self.park(reason.clone(), vec![task_id.clone()]).await?;
+            self.cancellation_for(&task_id)?;
+            if let Some(result_bytes) = self.receive_result(&task_id) {
+                return crate::workflow::executable::decode_task_result(
+                    &task_id,
+                    task_type,
+                    &result_bytes,
+                );
+            }
+        }
     }
 
     // ============================================================================
@@ -914,8 +989,23 @@ impl WorkflowContext {
             duration,
         }));
 
-        self.wait(format!("Waiting for timer {}", timer_id), vec![timer_id])
-            .await
+        let reason = format!("Waiting for timer {}", timer_id);
+        let key = format!("timer:{}", timer_id);
+        loop {
+            self.park(reason.clone(), vec![timer_id.clone()]).await?;
+            let fired = {
+                let state = self.state.lock().unwrap();
+                state
+                    .fired_timers
+                    .contains_key(&timer_id)
+                    .then(|| state.resolved_order.get(&key).copied())
+            };
+            self.cancellation_at(fired)?;
+            if fired.is_some() {
+                self.state.lock().unwrap().observe(&key);
+                return Ok(());
+            }
+        }
     }
 
     // ============================================================================
@@ -1151,12 +1241,50 @@ impl WorkflowContext {
         // Under the kernel's scheme a wait is a durable call like any other,
         // and takes its number on every path, found or parked.
         let kernel_sequence = self.kernel_assigns_ids().then(|| self.next_sequence());
-        // Scoped deliberately: the suspend path below locks `state` again, and
-        // std::sync::Mutex is not reentrant. Holding this guard past the early
-        // return deadlocks the worker thread.
-        //
         // Oldest first: events of one name are consumed in arrival order, as in the
         // other SDKs.
+        if let Some(event) = self.take_event(event_name)? {
+            return Ok(event);
+        }
+
+        // No buffered event: emit WaitForEvent and suspend. This produces no proto
+        // command; the server releases its claim on the workflow and queues it again
+        // when SendEvent delivers an EventReceived entry.
+        //
+        // Under this SDK's own scheme a wait is not an engine step (events are matched
+        // to waits by name), so it takes no number from the step counter on any path. If
+        // parking took one and finding the event did not, a step issued beside the wait
+        // would get another id once the event had arrived.
+        let seq = kernel_sequence.unwrap_or_else(|| self.state.lock().unwrap().sequence);
+
+        tracing::debug!(
+            workflow_id = %self.execution.workflow_id,
+            event_name = %event_name,
+            "Suspending workflow to wait for event"
+        );
+
+        self.add_command(WorkflowCommand::WaitForEvent(
+            crate::workflow::WaitForEventCommand {
+                sequence: seq,
+                event_name: event_name.to_string(),
+                timeout: None,
+            },
+        ));
+
+        let reason = format!("Waiting for event: {}", event_name);
+        loop {
+            self.park(reason.clone(), vec![format!("event:{}", event_name)])
+                .await?;
+            if let Some(event) = self.take_event(event_name)? {
+                return Ok(event);
+            }
+        }
+    }
+
+    /// The oldest event of this name buffered, taken from the buffer and
+    /// received; or the cancellation request, delivered here when it came
+    /// first.
+    fn take_event<T: DeserializeOwned>(&self, event_name: &str) -> Result<Option<T>> {
         // The oldest event of this name is received if it came before any cancellation
         // request; otherwise this is where the request is delivered.
         let next = {
@@ -1185,52 +1313,21 @@ impl WorkflowContext {
             })
         };
 
-        if let Some(event_bytes) = buffered {
-            let event: T = serde_json::from_slice(&event_bytes).map_err(|e| {
-                Error::Serialization(format!(
-                    "Failed to deserialize event '{}': {}",
-                    event_name, e
-                ))
-            })?;
-
-            tracing::debug!(
-                workflow_id = %self.execution.workflow_id,
-                event_name = %event_name,
-                "Event retrieved from buffer"
-            );
-
-            return Ok(event);
-        }
-
-        // No buffered event: emit WaitForEvent and suspend. This produces no proto
-        // command; the server releases its claim on the workflow and queues it again
-        // when SendEvent delivers an EventReceived entry.
-        //
-        // Under this SDK's own scheme a wait is not an engine step (events are matched
-        // to waits by name), so it takes no number from the step counter on any path. If
-        // parking took one and finding the event did not, a step issued beside the wait
-        // would get another id once the event had arrived.
-        let seq = kernel_sequence.unwrap_or_else(|| self.state.lock().unwrap().sequence);
-
+        let Some(event_bytes) = buffered else {
+            return Ok(None);
+        };
+        let event: T = serde_json::from_slice(&event_bytes).map_err(|e| {
+            Error::Serialization(format!(
+                "Failed to deserialize event '{}': {}",
+                event_name, e
+            ))
+        })?;
         tracing::debug!(
             workflow_id = %self.execution.workflow_id,
             event_name = %event_name,
-            "Suspending workflow to wait for event"
+            "Event retrieved from buffer"
         );
-
-        self.add_command(WorkflowCommand::WaitForEvent(
-            crate::workflow::WaitForEventCommand {
-                sequence: seq,
-                event_name: event_name.to_string(),
-                timeout: None,
-            },
-        ));
-
-        self.wait(
-            format!("Waiting for event: {}", event_name),
-            vec![format!("event:{}", event_name)],
-        )
-        .await
+        Ok(Some(event))
     }
 
     /// Like [`wait_for_event`](Self::wait_for_event), but returns `None` if `timeout`
@@ -1259,9 +1356,6 @@ impl WorkflowContext {
             )));
         }
 
-        // Scoped for the same reason as `wait_for_event`: the suspend path below
-        // locks `state` again, and the mutex is not reentrant.
-        //
         // The deadline timer id is `event_timeout_<name>_<n>`, where n counts this
         // activation's timed waits on that name. It is allocated first, on every path.
         // Allocating it only when parking would give the next wait on the same name a
@@ -1275,7 +1369,7 @@ impl WorkflowContext {
         let kernel_sequences = self
             .kernel_assigns_ids()
             .then(|| (self.next_sequence(), self.next_sequence()));
-        let (timer_id, buffered, timer_fired) = {
+        let timer_id = {
             let mut state = self.state.lock().unwrap();
             let timer_id = match kernel_sequences {
                 Some((_, timer_sequence)) => kernel_ids::id_for(KernelStep::Timer, timer_sequence),
@@ -1296,11 +1390,72 @@ impl WorkflowContext {
                 called: Called::Timer(timeout),
             });
 
+            timer_id
+        };
+        if let Some(result) = self.timed_event(event_name, &timer_id)? {
+            return Ok(result);
+        }
+
+        // Neither has arrived: park on the event and start the deadline timer.
+        // The timer is not cancelled if the event wins. For a finished workflow the
+        // engine marks the timer done without journaling it; for an unfinished one it
+        // costs a single extra replay. Under this SDK's own scheme the sequence fields
+        // only label the commands; the counter is not advanced (see `wait_for_event`).
+        let (wait_seq, timer_seq) = kernel_sequences.unwrap_or_else(|| {
+            let seq = self.state.lock().unwrap().sequence;
+            (seq, seq)
+        });
+
+        tracing::debug!(
+            workflow_id = %self.execution.workflow_id,
+            event_name = %event_name,
+            timeout_secs = %timeout.as_secs(),
+            timer_id = %timer_id,
+            "Suspending workflow to wait for event (with timeout)"
+        );
+
+        self.add_command(WorkflowCommand::WaitForEvent(
+            crate::workflow::WaitForEventCommand {
+                sequence: wait_seq,
+                event_name: event_name.to_string(),
+                timeout: Some(timeout),
+            },
+        ));
+        self.add_command(WorkflowCommand::StartTimer(StartTimerCommand {
+            sequence: timer_seq,
+            timer_id: timer_id.clone(),
+            duration: timeout,
+        }));
+
+        let reason = format!("Waiting for event (with timeout): {}", event_name);
+        loop {
+            self.park(
+                reason.clone(),
+                vec![format!("event:{}", event_name), timer_id.clone()],
+            )
+            .await?;
+            if let Some(result) = self.timed_event(event_name, &timer_id)? {
+                return Ok(result);
+            }
+        }
+    }
+
+    /// What a timed wait on `event_name` with deadline `timer_id` has come to,
+    /// if anything: the event, `None` for the deadline, whichever history
+    /// shows first; or the cancellation request, delivered here when neither
+    /// came before it.
+    fn timed_event<T: DeserializeOwned>(
+        &self,
+        event_name: &str,
+        timer_id: &str,
+    ) -> Result<Option<Option<T>>> {
+        let (buffered, timer_fired) = {
+            let mut state = self.state.lock().unwrap();
             // A fired marker without a position has no known order: treat it as later
             // than any event, so a buffered event still wins.
             let fired_at = state
                 .fired_timers
-                .get(&timer_id)
+                .get(timer_id)
                 .map(|position| position.unwrap_or(usize::MAX));
             // Whichever of the event and the deadline came first is this wait's
             // result; if neither came before a cancellation request, this is where the
@@ -1310,7 +1465,7 @@ impl WorkflowContext {
                 .get(event_name)
                 .and_then(|events| events.front())
                 .map(|(order, _, _)| order.map(|order| order as u64));
-            let deadline = state.fired_timers.contains_key(&timer_id).then(|| {
+            let deadline = state.fired_timers.contains_key(timer_id).then(|| {
                 state
                     .resolved_order
                     .get(&format!("timer:{}", timer_id))
@@ -1352,9 +1507,8 @@ impl WorkflowContext {
             if buffered.is_none() && fired_at.is_some() {
                 state.observe(&format!("timer:{}", timer_id));
             }
-            (timer_id, buffered, fired_at.is_some())
+            (buffered, fired_at.is_some())
         };
-
         if let Some(event_bytes) = buffered {
             let event: T = serde_json::from_slice(&event_bytes).map_err(|e| {
                 Error::Serialization(format!(
@@ -1369,7 +1523,7 @@ impl WorkflowContext {
                 "Event retrieved from buffer (with timeout)"
             );
 
-            return Ok(Some(event));
+            return Ok(Some(Some(event)));
         }
 
         if timer_fired {
@@ -1379,45 +1533,10 @@ impl WorkflowContext {
                 timer_id = %timer_id,
                 "Wait for event timed out"
             );
-            return Ok(None);
+            return Ok(Some(None));
         }
 
-        // Neither has arrived: park on the event and start the deadline timer.
-        // The timer is not cancelled if the event wins. For a finished workflow the
-        // engine marks the timer done without journaling it; for an unfinished one it
-        // costs a single extra replay. Under this SDK's own scheme the sequence fields
-        // only label the commands; the counter is not advanced (see `wait_for_event`).
-        let (wait_seq, timer_seq) = kernel_sequences.unwrap_or_else(|| {
-            let seq = self.state.lock().unwrap().sequence;
-            (seq, seq)
-        });
-
-        tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
-            event_name = %event_name,
-            timeout_secs = %timeout.as_secs(),
-            timer_id = %timer_id,
-            "Suspending workflow to wait for event (with timeout)"
-        );
-
-        self.add_command(WorkflowCommand::WaitForEvent(
-            crate::workflow::WaitForEventCommand {
-                sequence: wait_seq,
-                event_name: event_name.to_string(),
-                timeout: Some(timeout),
-            },
-        ));
-        self.add_command(WorkflowCommand::StartTimer(StartTimerCommand {
-            sequence: timer_seq,
-            timer_id: timer_id.clone(),
-            duration: timeout,
-        }));
-
-        self.wait(
-            format!("Waiting for event (with timeout): {}", event_name),
-            vec![format!("event:{}", event_name), timer_id],
-        )
-        .await
+        Ok(None)
     }
 
     /// Registers a handler that answers the query `query_name`.
@@ -1681,8 +1800,19 @@ impl WorkflowContext {
         // Suspend. When the task completes, its SessionInfo is injected into
         // pending_task_results and the workflow resumes, and this call returns it from the
         // replay path above.
-        self.wait(format!("Creating session '{}'", session_id), vec![task_id])
-            .await
+        let reason = format!("Creating session '{}'", session_id);
+        loop {
+            self.park(reason.clone(), vec![task_id.clone()]).await?;
+            self.cancellation_for(&task_id)?;
+            if let Some(cached) = self.receive_result(&task_id) {
+                let info: SessionInfo = crate::workflow::executable::decode_task_result(
+                    &task_id,
+                    SESSION_CREATE_TASK,
+                    &cached,
+                )?;
+                return Ok(SessionContext::new(self, info));
+            }
+        }
     }
 
     // ============================================================================
@@ -2228,6 +2358,7 @@ impl WorkflowContext {
                 .filter(|step| step.kind != StepKind::Patch)
                 .map(|step| step.id.as_str())
                 .chain(state.values_run.iter().map(String::as_str))
+                .chain(state.issued_before.iter().map(String::as_str))
                 .collect();
             state
                 .recorded_steps

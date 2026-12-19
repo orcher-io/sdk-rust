@@ -40,6 +40,7 @@
 
 mod activation;
 mod builder;
+mod live_runs;
 pub mod runtime;
 
 #[cfg(test)]
@@ -58,6 +59,7 @@ use tokio::sync::RwLock;
 pub mod registration;
 
 pub use builder::WorkerBuilder;
+pub use live_runs::MAX_LIVE_RUNS_ENV;
 pub use registry::Registry;
 pub use runtime::{ExecutionRuntime, RuntimeConfig, RuntimeStats};
 
@@ -247,6 +249,18 @@ pub struct WorkerConfig {
     /// another worker. If none frees in time, `create_session()` returns
     /// `TaskFailed`.
     pub max_sessions: usize,
+
+    /// How many runs' workflow code the worker keeps suspended between
+    /// activations ("live runs"; default: the `ORCHER_MAX_LIVE_RUNS`
+    /// environment variable, else 0, none).
+    ///
+    /// A run held goes on from where its code waited when its next outcome
+    /// comes, instead of running its code again from the start over its whole
+    /// history, so an activation costs the same however long the run. Beyond
+    /// the limit, the run activated least recently is dropped, and its next
+    /// activation runs its code from the start, as every activation does with
+    /// none held. A held run keeps its code's memory between activations.
+    pub max_live_runs: usize,
 }
 
 impl Default for WorkerConfig {
@@ -274,6 +288,7 @@ impl Default for WorkerConfig {
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
             max_sessions: 10,
+            max_live_runs: live_runs::max_live_runs_from_env(),
             tls: None,
         }
     }
@@ -316,6 +331,7 @@ impl std::fmt::Debug for WorkerConfig {
                     .map(|c| format!("<CodecChain len={}>", c.len())),
             )
             .field("version_id", &self.version_id)
+            .field("max_live_runs", &self.max_live_runs)
             .finish()
     }
 }
@@ -471,6 +487,7 @@ impl Worker {
             )
             .with_heartbeat_interval(c.heartbeat_interval)
             .with_max_sessions(c.max_sessions)
+            .with_live_runs(c.max_live_runs)
             .with_sdk("rust", env!("CARGO_PKG_VERSION"))
             // A workflow failure is marked non-retryable only when the
             // workflow code raised it so (see `workflow_failure`).
@@ -575,6 +592,10 @@ impl Worker {
         if let Ok(mut held) = self.host.lock() {
             *held = Some(host.clone());
         }
+        // A run whose code is dropped over the limit is next sent whole.
+        let releasing = host.encoded();
+        self.runtime
+            .on_run_released(Arc::new(move |run_id: &str| releasing.release_run(run_id)));
 
         let workflows = tokio::spawn(run_workflows(
             host.encoded(),
@@ -608,6 +629,7 @@ impl Worker {
         host.shutdown().await;
         let _ = workflows.await;
         let _ = tasks.await;
+        self.runtime.release_held_runs();
         #[cfg(feature = "auto-register")]
         if let Some(actors) = actors {
             let _ = actors.await;

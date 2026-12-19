@@ -257,6 +257,21 @@ impl WorkerBuilder {
         self
     }
 
+    /// Sets how many runs' workflow code the worker keeps suspended between
+    /// activations; see [`WorkerConfig::max_live_runs`]. 0 keeps none.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// let builder = WorkerBuilder::new()
+    ///     .max_live_runs(500);
+    /// ```
+    pub fn max_live_runs(mut self, max: usize) -> Self {
+        self.config.max_live_runs = max;
+        self
+    }
+
     /// Sets the organization to act for.
     ///
     /// Requests carry it in the `X-Organization-Id` header, which the server
@@ -469,6 +484,7 @@ impl WorkerBuilder {
             max_concurrent_tasks: self.config.max_concurrent_tasks,
             default_task_queue: self.config.task_queue.clone(),
             namespace: self.config.namespace.clone(),
+            max_live_runs: self.config.max_live_runs,
         };
         let runtime = Arc::new(ExecutionRuntime::new(runtime_config));
 

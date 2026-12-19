@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use orcher_proto::kernel::v1::{
     self as kernel, command, outcome, resolution, run_activation_result, Command, Commands, End,
-    Failure, FailureCode, Outcome, ProtocolError, QueryAnswer, Resolution, RunActivation,
-    RunActivationResult, UpdateAnswer,
+    Failure, FailureCode, Outcome, ProtocolError, ProtocolErrorKind, QueryAnswer, Resolution,
+    RunActivation, RunActivationResult, UpdateAnswer,
 };
 use orcher_proto::prost::Message;
 use orcher_proto::prost_types;
@@ -26,6 +26,33 @@ use crate::workflow::{
     Called, CommandOrphanPolicy, ReachedStep, StepKind, WorkflowCommand, WorkflowContext,
     WorkflowExecution,
 };
+
+/// Why an activation was not run: answered with a protocol error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub(crate) message: String,
+    pub(crate) kind: ProtocolErrorKind,
+}
+
+impl Refusal {
+    /// A continuation of a run this worker does not hold where the
+    /// continuation says: the kernel sends the run whole at once.
+    pub(crate) fn run_not_held(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: ProtocolErrorKind::RunNotHeld,
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            kind: ProtocolErrorKind::Unspecified,
+        }
+    }
+}
 
 /// What a [`RunActivation`] holds for the workflow's code, loaded.
 pub(crate) struct Loaded {
@@ -125,12 +152,12 @@ impl ExecutionRuntime {
         let activation_id = activation.activation_id.clone();
         match self.execute_activation(activation, step_finished).await {
             Ok((produced, reached)) => answer(activation_id, produced, reached),
-            Err(message) => RunActivationResult {
+            Err(Refusal { message, kind }) => RunActivationResult {
                 activation_id,
                 outcome: Some(run_activation_result::Outcome::ProtocolError(
                     ProtocolError {
                         message,
-                        ..Default::default()
+                        kind: kind as i32,
                     },
                 )),
                 ..Default::default()
@@ -258,19 +285,69 @@ pub(crate) fn load(activation: RunActivation, namespace: &str) -> Result<Loaded,
     for (position, resolution) in activation.resolutions.iter().enumerate() {
         load_one(&ctx, order(position, resolution), resolution, &mut asked);
     }
-    asked.extend(activation.queries.into_iter().map(|query| {
-        Asked::Query {
-            id: query.query_id,
-            name: query.name,
-            args: query
-                .args
-                .into_iter()
-                .next()
-                .map(|payload| payload.data)
-                .unwrap_or_default(),
-        }
-    }));
+    asked.extend(activation.queries.into_iter().map(asked_query));
     Ok(Loaded { ctx, input, asked })
+}
+
+/// Loads a continuation's resolutions into the context of the run it
+/// continues, which the worker held: the outcomes that came after the last
+/// one its code was given. Returns the queries asked of the run.
+///
+/// The history's marks are read again, since a `patched` call places itself
+/// against every step the history records.
+///
+/// A continuation that carries what a held run does not take (the run's
+/// start, a cancellation request, an update) is refused as not held: where
+/// the code learns of these is decided by running it from the start, so the
+/// kernel sends the run whole.
+pub(crate) fn continue_load(
+    activation: RunActivation,
+    ctx: &WorkflowContext,
+) -> Result<Vec<Asked>, Refusal> {
+    for resolution in &activation.resolutions {
+        let carries = match resolution.what {
+            Some(resolution::What::Started(_)) => "the run's start",
+            Some(resolution::What::Cancel(_)) => "a cancellation request",
+            Some(resolution::What::Update(_)) => "an update",
+            _ => continue,
+        };
+        return Err(Refusal::run_not_held(format!(
+            "a continuation that carries {carries} is run from the start"
+        )));
+    }
+    ctx.set_history_marks(activation.recorded_patches, activation.recorded_steps);
+    let mut asked = Vec::new();
+    for (position, resolution) in activation.resolutions.iter().enumerate() {
+        load_one(ctx, order(position, resolution), resolution, &mut asked);
+    }
+    asked.extend(activation.queries.into_iter().map(asked_query));
+    Ok(asked)
+}
+
+/// The last outcome `activation` carries, as the kernel numbers it: what a
+/// continuation of the run resumes after. 0 for one that carries none.
+pub(crate) fn last_sequence(activation: &RunActivation) -> u64 {
+    activation
+        .resolutions
+        .iter()
+        .enumerate()
+        .map(|(position, resolution)| order(position, resolution))
+        .max()
+        .unwrap_or(0)
+}
+
+/// A query asked of the run, as the code answers it.
+fn asked_query(query: kernel::QueryAsked) -> Asked {
+    Asked::Query {
+        id: query.query_id,
+        name: query.name,
+        args: query
+            .args
+            .into_iter()
+            .next()
+            .map(|payload| payload.data)
+            .unwrap_or_default(),
+    }
 }
 
 /// Where a resolution comes in the order the run observes its outcomes: the
