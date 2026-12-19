@@ -76,7 +76,6 @@ const TASK_INEFFECTIVE: &[(&str, &str)] = &[
         "a task runs on the task queue of the workflow that schedules it, so serve that \
          queue with WorkerBuilder::task_queue",
     ),
-    ("priority", "tasks have no priority"),
     (
         "max_concurrent",
         "limit how many tasks a worker runs at once with WorkerBuilder::max_concurrent_tasks",
@@ -432,9 +431,9 @@ pub struct TaskAttrs {
     #[darling(default)]
     pub resources: Option<ResourcesAttr>,
 
-    /// Task priority (0-100, higher is more important).
+    /// Dispatch priority among the queue's waiting tasks; higher starts first.
     #[darling(default)]
-    pub priority: Option<u8>,
+    pub priority: Option<u32>,
 
     /// Maximum number of concurrent executions of this task.
     #[darling(default)]
@@ -537,9 +536,9 @@ pub struct TasksGroupAttrs {
     #[darling(default)]
     pub heartbeat_timeout: Option<u64>,
 
-    /// Default priority (0-100).
+    /// Default dispatch priority; higher starts first.
     #[darling(default)]
-    pub priority: Option<u8>,
+    pub priority: Option<u32>,
 
     /// Default maximum concurrent executions.
     #[darling(default)]

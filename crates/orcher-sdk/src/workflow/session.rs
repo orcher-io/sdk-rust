@@ -290,6 +290,7 @@ impl<'a> SessionContext<'a> {
             queue_timeout: None,
             retry_policy: None,
             headers: vec![],
+            priority: 0,
         };
 
         self.ctx.add_command(WorkflowCommand::ScheduleTask(command));

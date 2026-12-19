@@ -789,6 +789,10 @@ impl WorkflowContext {
             queue_timeout: options.queue_timeout,
             retry_policy: (&options).into(),
             headers: vec![],
+            priority: options
+                .priority
+                .or_else(|| declared.and_then(|d| d.priority))
+                .unwrap_or(0),
         });
 
         self.add_command(command);
@@ -1611,6 +1615,7 @@ impl WorkflowContext {
             queue_timeout: None,
             retry_policy: None, // Session creation is not retried.
             headers: vec![],
+            priority: 0,
         };
 
         // 0 marks the step as a task.

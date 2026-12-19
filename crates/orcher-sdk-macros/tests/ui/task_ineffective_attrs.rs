@@ -5,7 +5,7 @@
 
 use orcher_sdk::prelude::*;
 
-#[task(task_queue = "billing", priority = 5)]
+#[task(task_queue = "billing")]
 async fn charge(_ctx: TaskContext, input: String) -> Result<String> {
     Ok(input)
 }

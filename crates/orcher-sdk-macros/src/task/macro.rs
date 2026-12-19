@@ -343,7 +343,6 @@ mod tests {
                 "task_queue",
                 "WorkerBuilder::task_queue",
             ),
-            (parse_quote!(task(priority = 5)), "priority", "no priority"),
             (
                 parse_quote!(task(max_concurrent = 2)),
                 "max_concurrent",

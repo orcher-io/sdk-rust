@@ -92,7 +92,10 @@ use proc_macro::TokenStream;
 ///   `"long-running"` is 3 attempts and 30 minutes, `"quick"` 1 attempt and 1 minute,
 ///   `"critical"` 5 attempts and 60 minutes. Any other name is a compile error.
 ///
-/// `description`, `version`, `task_queue`, `priority`, `max_concurrent`, `rate_limit`,
+/// - `priority`: dispatch priority among the queue's waiting tasks; higher starts first
+///   (default: 0). A retry keeps it.
+///
+/// `description`, `version`, `task_queue`, `max_concurrent`, `rate_limit`,
 /// `resources(...)`, `memory`, `idempotency_key`, `condition`, `parallel`,
 /// `requires_approval`, `approval_timeout`, and `approvers` are accepted but have no
 /// effect, and each produces a deprecation warning that says what to do instead. A task
@@ -163,7 +166,8 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `timeout_mins`: default timeout in minutes
 /// - `heartbeat_timeout`: default heartbeat timeout in seconds
 /// - `preset`: default preset (`"long-running"`, `"quick"`, `"critical"`)
-/// - `version`, `memory`, `task_queue`, `priority`, `max_concurrent`, `rate_limit`:
+/// - `priority`: default dispatch priority; higher starts first
+/// - `version`, `memory`, `task_queue`, `max_concurrent`, `rate_limit`:
 ///   accepted but have no effect, and warn as on `#[task]`
 ///
 /// `namespace` is rejected, as on `#[task]`.
