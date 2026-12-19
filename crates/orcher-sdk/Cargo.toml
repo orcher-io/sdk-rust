@@ -19,7 +19,7 @@ orcher-sdk-core = "0.23.6"
 # host, encoded, at the protocol version it implements. Core's API speaks
 # them as bytes, so a newer orcher-proto is this SDK's choice to adopt, not
 # core's. It need not match core's; matching it keeps one copy in the build.
-orcher-proto = "0.16"
+orcher-proto = "0.18"
 
 # Macros (optional, in this workspace; published before this crate)
 orcher-sdk-macros = { workspace = true, optional = true }
