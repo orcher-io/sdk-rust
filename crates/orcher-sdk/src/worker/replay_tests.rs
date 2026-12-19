@@ -817,3 +817,138 @@ async fn each_finished_closure_is_handed_over_with_the_calls_before_it() {
         .collect();
     assert_eq!(answered, handed[1]);
 }
+
+/// A workflow that charges, then ships: the code a run was recorded under.
+fn charge_then_ship() -> WorkflowHandlerFn {
+    Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let charged: String = ctx.execute_task_by_name("charge", 1).await?;
+            let shipped: String = ctx.execute_task_by_name("ship", 2).await?;
+            output_of(vec![charged, shipped])
+        })
+    })
+}
+
+/// The same workflow with a new first step: a change that breaks every run
+/// already past it.
+fn validate_then_charge_then_ship() -> WorkflowHandlerFn {
+    Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let _: String = ctx.execute_task_by_name("validate", 0).await?;
+            let charged: String = ctx.execute_task_by_name("charge", 1).await?;
+            let shipped: String = ctx.execute_task_by_name("ship", 2).await?;
+            output_of(vec![charged, shipped])
+        })
+    })
+}
+
+/// A directory holding one run, recorded as `charge_then_ship` ran it to
+/// completion, in the layout `orcher workflow export` writes.
+async fn recorded_run() -> tempfile::TempDir {
+    let runtime = runtime_with(charge_then_ship()).await;
+    let mut engine = FakeEngine::new();
+    run_to_completion(&runtime, &mut engine).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("wf-replay").join("run-replay");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("0-activation.pb"), engine.activation()).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_recorded_run_replays_against_the_code_that_recorded_it() {
+    let dir = recorded_run().await;
+
+    let report = crate::testing::Replayer::new()
+        .register_workflow("under_test", charge_then_ship())
+        .await
+        .replay_dir(dir.path())
+        .await
+        .unwrap();
+
+    report.assert_replays();
+    assert_eq!(report.runs.len(), 1);
+    assert_eq!(report.runs[0].workflow_id, "wf-replay");
+    assert_eq!(report.runs[0].workflow_type, "under_test");
+}
+
+#[tokio::test]
+async fn a_step_added_before_recorded_ones_is_reported_with_the_call_it_displaced() {
+    let dir = recorded_run().await;
+
+    let report = crate::testing::Replayer::new()
+        .register_workflow("under_test", validate_then_charge_then_ship())
+        .await
+        .replay_dir(dir.path())
+        .await
+        .unwrap();
+
+    assert!(!report.is_ok());
+    let failed: Vec<_> = report.failures().collect();
+    assert_eq!(failed.len(), 1);
+    let crate::testing::ReplayOutcome::Diverged(violations) = &failed[0].outcome else {
+        panic!("expected a divergence, got {:?}", failed[0].outcome);
+    };
+    assert!(!violations.is_empty());
+    let shown = report.to_string();
+    assert!(
+        shown.contains("1 runs replayed, 1 did not replay"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("FAIL  wf-replay/run-replay (under_test)"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_whose_workflow_is_gone_does_not_pass() {
+    let dir = recorded_run().await;
+
+    let report = crate::testing::Replayer::new()
+        .replay_dir(dir.path())
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        report.runs[0].outcome,
+        crate::testing::ReplayOutcome::NotRegistered
+    ));
+    assert!(!report.is_ok());
+}
+
+#[tokio::test]
+async fn an_activation_carrying_only_new_entries_is_not_replayed_from() {
+    let dir = recorded_run().await;
+    let run = dir.path().join("wf-replay").join("run-replay");
+    let mut partial = PollWorkflowExecutionResponse::decode(
+        std::fs::read(run.join("0-activation.pb"))
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    partial.history_after_entry_id = 3;
+    partial.journal.drain(..3);
+    std::fs::write(run.join("1-activation.pb"), partial.encode_to_vec()).unwrap();
+
+    // Only the whole one is replayed, so the run still replays.
+    let report = crate::testing::Replayer::new()
+        .register_workflow("under_test", charge_then_ship())
+        .await
+        .replay_dir(dir.path())
+        .await
+        .unwrap();
+    report.assert_replays();
+}
+
+#[tokio::test]
+#[should_panic(expected = "no recorded runs to replay")]
+async fn an_empty_directory_does_not_pass_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::testing::Replayer::new()
+        .replay_dir(dir.path())
+        .await
+        .unwrap()
+        .assert_replays();
+}

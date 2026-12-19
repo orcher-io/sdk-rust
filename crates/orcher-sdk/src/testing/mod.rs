@@ -168,6 +168,7 @@ mod assertions;
 mod env;
 mod executor;
 mod mocks;
+mod replay;
 mod task_context;
 mod time;
 mod trace;
@@ -180,6 +181,9 @@ pub use assertions::{
 pub use env::{ExecutionStatus, ExecutionTrace, TaskCall, TestEnv};
 pub use executor::TestWorkflowExecutor;
 pub use mocks::{MockRegistry, MockTask, MockTaskBuilder, TaskMock};
+#[cfg(feature = "auto-register")]
+pub use replay::replay_histories;
+pub use replay::{ReplayOutcome, ReplayReport, ReplayedRun, Replayer};
 pub use task_context::{TaskProbe, TestTaskContext};
 pub use time::MockClock;
 // `trace` exports nothing: it adds assertion methods to `ExecutionTrace` in an `impl` block.
