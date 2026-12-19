@@ -444,6 +444,17 @@ where
             "Executing closure (fresh execution)"
         );
 
+        if ctx.state.lock().unwrap().verifying {
+            // A release check replays the code and runs nothing: a closure
+            // whose value the history does not record waits here instead,
+            // issuing nothing.
+            return ctx
+                .wait(
+                    format!("Closure '{step_name}' is not run when verifying a release"),
+                    vec![],
+                )
+                .await;
+        }
         ctx.state.lock().unwrap().values_run.insert(step_id.clone());
         let exec_result = {
             // What drives the workflow waits for this before it concludes

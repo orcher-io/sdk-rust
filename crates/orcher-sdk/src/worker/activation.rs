@@ -252,7 +252,12 @@ pub(crate) fn load(activation: RunActivation, namespace: &str) -> Result<Loaded,
     };
     // What places a `patched` call: the markers the history holds and every
     // step it records, sent whole on every activation.
-    let ctx = ctx.with_history_marks(activation.recorded_patches, activation.recorded_steps);
+    let verify = activation.mode == kernel::ActivationMode::Verify as i32;
+    let ctx = ctx
+        .with_history_marks(activation.recorded_patches, activation.recorded_steps)
+        // A release check's: the code replays its history and runs nothing
+        // more.
+        .verifying(verify);
 
     let mut asked = Vec::new();
     for (position, resolution) in activation.resolutions.iter().enumerate() {
@@ -1863,6 +1868,51 @@ mod tests {
                 (2, "patch fraud-check=true".to_string(), false),
             ]
         );
+    }
+
+    /// In a verify activation (a release check's) a closure whose value the
+    /// history records is read back, and one past the history is not run:
+    /// the code waits there and nothing is issued for it.
+    #[tokio::test]
+    async fn a_verify_activation_runs_no_closure_past_the_history() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+        let mut activation = with_history(&[("task-0", "1"), ("value-1", "7")], &[]);
+        activation.mode = kernel::ActivationMode::Verify as i32;
+        let ctx = load(activation, "contract").unwrap().ctx;
+        let ran = Arc::new(AtomicU32::new(0));
+        let _: u32 = ctx.execute_task_by_name("charge", 1).await.unwrap();
+        let counted = Arc::clone(&ran);
+        let read: u32 = ctx
+            .execute("pick", move || async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(99u32)
+            })
+            .await
+            .unwrap();
+        assert_eq!(read, 7);
+        let counted = Arc::clone(&ran);
+        let past: crate::Result<u32> = crate::workflow::drive(
+            &ctx,
+            ctx.execute("charge", move || async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(1u32)
+            }),
+        )
+        .await;
+        assert!(past.is_err() || ctx.waiting().is_some(), "{past:?}");
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "no closure ran");
+        assert!(ctx.take_commands().is_empty());
+    }
+
+    /// On an ordinary activation the same closure runs.
+    #[tokio::test]
+    async fn an_ordinary_activation_runs_a_closure_past_the_history() {
+        let activation = with_history(&[("task-0", "1")], &[]);
+        let ctx = load(activation, "contract").unwrap().ctx;
+        let _: u32 = ctx.execute_task_by_name("charge", 1).await.unwrap();
+        let value: u32 = ctx.execute("charge", || async { Ok(5u32) }).await.unwrap();
+        assert_eq!(value, 5);
     }
 
     /// A run whose history holds the patch's marker takes the new path,
