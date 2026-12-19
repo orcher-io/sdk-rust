@@ -14,7 +14,8 @@ use crate::workflow::ReachedStep;
 use crate::workflow::{WorkflowCommand, WorkflowContext};
 use crate::TaskContext;
 
-use crate::worker::activation::{data, is_terminal, kernel_command, Produced};
+use crate::worker::activation::{data, is_terminal, kernel_command, Produced, Refusal};
+use crate::worker::live_runs::{HeldRun, LiveRuns, Release, RunningCode};
 
 use orcher_proto::host::v1::{task_outcome, TaskAssignment, TaskOutcome};
 use orcher_proto::kernel::v1::{
@@ -34,6 +35,13 @@ pub struct RuntimeConfig {
     pub default_task_queue: String,
     /// Namespace this runtime executes in.
     pub namespace: String,
+    /// Runs whose code is kept suspended between activations, so the next
+    /// activation of one goes on from where its code waited instead of
+    /// running it from the start (see [`WorkerConfig::max_live_runs`]). 0, the
+    /// default, keeps none.
+    ///
+    /// [`WorkerConfig::max_live_runs`]: crate::worker::WorkerConfig::max_live_runs
+    pub max_live_runs: usize,
 }
 
 impl Default for RuntimeConfig {
@@ -43,6 +51,7 @@ impl Default for RuntimeConfig {
             max_concurrent_tasks: 200,
             default_task_queue: "default".to_string(),
             namespace: "default".to_string(),
+            max_live_runs: 0,
         }
     }
 }
@@ -73,6 +82,8 @@ pub struct ExecutionRuntime {
     task_handlers: Arc<RwLock<HashMap<String, TaskHandlerFn>>>,
     workflow_semaphore: Arc<Semaphore>,
     task_semaphore: Arc<Semaphore>,
+    /// The runs whose code is held between activations.
+    live: LiveRuns,
 
     // Counters reported by `stats()`.
     workflows_executed: AtomicU64,
@@ -91,6 +102,7 @@ impl ExecutionRuntime {
         let task_semaphore = Arc::new(Semaphore::new(config.max_concurrent_tasks));
 
         Self {
+            live: LiveRuns::new(config.max_live_runs),
             config,
             workflow_handlers: Arc::new(RwLock::new(HashMap::new())),
             task_handlers: Arc::new(RwLock::new(HashMap::new())),
@@ -149,20 +161,75 @@ impl ExecutionRuntime {
         self.task_handlers.write().await.insert(task_type, handler);
     }
 
+    /// Has `release` told of each run whose code is no longer held, so its
+    /// next activation is a full one.
+    pub(crate) fn on_run_released(&self, release: Release) {
+        self.live.on_release(release);
+    }
+
+    /// Drops the code of every run held, as the worker stops.
+    pub(crate) fn release_held_runs(&self) {
+        self.live.clear();
+    }
+
+    /// Whether this runtime holds runs' code between activations.
+    #[cfg(test)]
+    pub(crate) fn holds_runs(&self) -> bool {
+        self.live.enabled()
+    }
+
+    /// How many runs' code is held.
+    #[cfg(test)]
+    pub(crate) fn held_runs(&self) -> usize {
+        self.live.len()
+    }
+
     /// Runs one activation as the kernel protocol carries it; returns what
     /// it produced, with the steps the code reached and their kinds. An
-    /// activation that cannot be read is an error, for the protocol error it
-    /// answers with.
+    /// activation that cannot be read, or a continuation of a run not held
+    /// where it says, is refused, for the protocol error it answers with.
     pub(crate) async fn execute_activation(
         &self,
         activation: orcher_proto::kernel::v1::RunActivation,
         step_finished: Option<crate::workflow::StepFinished>,
-    ) -> std::result::Result<(Produced, Vec<ReachedStep>), String> {
-        let loaded = crate::worker::activation::load(activation, &self.config.namespace)?;
+    ) -> std::result::Result<(Produced, Vec<ReachedStep>), Refusal> {
+        let run_id = activation
+            .run
+            .as_ref()
+            .map(|run| run.run_id.clone())
+            .unwrap_or_default();
+        let last_sequence = crate::worker::activation::last_sequence(&activation);
+        // A release check's activation replays the run under the code being
+        // checked, which need not be the code running it: it neither takes
+        // nor leaves the run's held code.
+        let verify = activation.mode == orcher_proto::kernel::v1::ActivationMode::Verify as i32;
+        let (ctx, input, asked, held) = if activation.continues {
+            // Only a run held where the kernel says it stopped goes on: any
+            // other is sent whole at once.
+            let Some(held) = self.live.take(&run_id) else {
+                return Err(Refusal::run_not_held("the worker does not hold the run"));
+            };
+            if held.last_sequence != activation.resumes_after {
+                return Err(Refusal::run_not_held(format!(
+                    "the run's code was given outcomes through {}, not {}",
+                    held.last_sequence, activation.resumes_after
+                )));
+            }
+            let asked = crate::worker::activation::continue_load(activation, &held.ctx)?;
+            (held.ctx.clone(), None, asked, Some(held))
+        } else {
+            // A run sent whole runs from the start: what was held of it is
+            // dropped.
+            if !verify {
+                drop(self.live.take(&run_id));
+            }
+            let loaded = crate::worker::activation::load(activation, &self.config.namespace)?;
+            (loaded.ctx, loaded.input, loaded.asked, None)
+        };
         if let Some(hook) = step_finished {
-            loaded.ctx.on_step_finished(hook);
+            ctx.on_step_finished(hook);
         }
-        let execution = loaded.ctx.execution().clone();
+        let execution = ctx.execution().clone();
         self.workflows_executed.fetch_add(1, Ordering::Relaxed);
 
         let _permit = self
@@ -170,46 +237,81 @@ impl ExecutionRuntime {
             .acquire()
             .await
             .map_err(|e| format!("Failed to acquire execution permit: {e}"))?;
-        let handler = {
-            let handlers = self.workflow_handlers.read().await;
-            handlers.get(&execution.workflow_type).cloned()
+        let (running, continued) = match held {
+            Some(held) => {
+                // The code goes on from where it waited, with the outcomes
+                // loaded.
+                ctx.continue_activation();
+                let last_sequence = held.last_sequence.max(last_sequence);
+                (held.running, Some(last_sequence))
+            }
+            None => {
+                let handler = {
+                    let handlers = self.workflow_handlers.read().await;
+                    handlers.get(&execution.workflow_type).cloned()
+                };
+                let Some(handler) = handler else {
+                    tracing::error!(
+                        workflow_type = %execution.workflow_type,
+                        "No handler registered for workflow type"
+                    );
+                    return Ok((
+                        Produced::failed(code_failure(format!(
+                            "No handler registered for workflow type: {}",
+                            execution.workflow_type
+                        ))),
+                        Vec::new(),
+                    ));
+                };
+                let input = Payload::from_json(&input.unwrap_or(serde_json::Value::Null))
+                    .unwrap_or_else(|_| Payload::new_data(Vec::new()));
+                (handler(ctx.clone(), input), None)
+            }
         };
-        let Some(handler) = handler else {
-            tracing::error!(
-                workflow_type = %execution.workflow_type,
-                "No handler registered for workflow type"
+        let mut running: RunningCode = running;
+        let (produced, reached, suspended) = self
+            .run_handler(ctx.clone(), &mut running, &asked, continued.is_some())
+            .await;
+        // Held on while its code waits on a step and the answer goes on with
+        // the run; a run that ended, failed, or could not be answered is not.
+        if self.live.enabled()
+            && !verify
+            && suspended
+            && produced.failure.is_none()
+            && !produced.issued.iter().any(is_terminal)
+        {
+            self.live.keep(
+                run_id,
+                HeldRun {
+                    ctx,
+                    running,
+                    last_sequence: continued.unwrap_or(last_sequence),
+                },
             );
-            return Ok((
-                Produced::failed(code_failure(format!(
-                    "No handler registered for workflow type: {}",
-                    execution.workflow_type
-                ))),
-                Vec::new(),
-            ));
-        };
-        let input = Payload::from_json(&loaded.input.unwrap_or(serde_json::Value::Null))
-            .unwrap_or_else(|_| Payload::new_data(Vec::new()));
-        Ok(self
-            .run_handler(loaded.ctx, input, handler, &loaded.asked)
-            .await)
+        }
+        Ok((produced, reached))
     }
 
     /// Runs the workflow's code once its context holds what history
     /// resolved, answers the queries and updates asked of it, and returns
-    /// what the activation produced, with the steps the code reached.
+    /// what the activation produced, with the steps the code reached, and
+    /// whether the code is waiting on a step.
+    ///
+    /// `continued` is a continuation of a run held: its answer carries only
+    /// the calls made in it, which may be none.
     pub(crate) async fn run_handler(
         &self,
         ctx: WorkflowContext,
-        input: Payload,
-        handler: WorkflowHandlerFn,
+        running: &mut RunningCode,
         asked: &[Asked],
-    ) -> (Produced, Vec<ReachedStep>) {
+        continued: bool,
+    ) -> (Produced, Vec<ReachedStep>, bool) {
         let execution = ctx.execution().clone();
         let (workflow_id, task_queue) = (
             execution.workflow_id.as_str(),
             execution.task_queue.as_str(),
         );
-        let handler_result = crate::workflow::drive(&ctx, handler(ctx.clone(), input)).await;
+        let handler_result = crate::workflow::drive(&ctx, running).await;
 
         // Queries and updates run after the handler, because the handler is
         // what registers their handlers on the context.
@@ -258,7 +360,11 @@ impl ExecutionRuntime {
                     "Workflow suspended"
                 );
                 // Suspension is not a failure, so it is not counted as one.
-                self.handle_workflow_suspension(ctx, task_queue, queries, updates)
+                return (
+                    self.handle_workflow_suspension(ctx, task_queue, queries, updates, continued),
+                    reached,
+                    true,
+                );
             }
             Err(e) => {
                 tracing::error!(error = %e, "Workflow handler failed");
@@ -273,10 +379,11 @@ impl ExecutionRuntime {
                         ..Produced::failed(workflow_failure(&e))
                     },
                     reached,
+                    false,
                 );
             }
         };
-        (produced, reached)
+        (produced, reached, false)
     }
 
     /// Every command the code issued in this activation, the closures that
@@ -339,10 +446,13 @@ impl ExecutionRuntime {
         task_queue: &str,
         queries: Vec<QueryAnswer>,
         updates: Vec<UpdateAnswer>,
+        continued: bool,
     ) -> Produced {
         let sdk_commands = ctx.take_commands();
 
-        if sdk_commands.is_empty() {
+        // A continuation's answer carries only what the code did in it: a
+        // step waiting on what has still not come issues nothing again.
+        if sdk_commands.is_empty() && !continued {
             return Produced::failed(code_failure(
                 "Workflow suspended without generating commands".to_string(),
             ));

@@ -47,6 +47,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Tests
         run: cargo test --workspace --all-features --lib --tests
+      # The same tests with the runtime holding runs' code between
+      # activations ("live runs"): the fake engine then sends continuations,
+      # as sdk-core does.
+      - name: Tests with live runs
+        run: cargo test --workspace --all-features --lib --tests
+        env:
+          ORCHER_TEST_LIVE_RUNS: '16'
       # Recorded activations answered as they were when recorded: what the
       # SDK sends the engine for each must not change unless meant to
       # (contract/README.md, "Replay check").
