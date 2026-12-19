@@ -289,11 +289,14 @@ where
         // Suspend the workflow. The executor catches this error, sends the queued
         // commands to the engine, and replays the workflow once the task completes;
         // the result is then found in the journal above.
-        ctx.wait(
-            format!("Task '{}' scheduled for execution", step_name),
-            vec![task_id],
-        )
-        .await
+        let reason = format!("Task '{}' scheduled for execution", step_name);
+        loop {
+            ctx.park(reason.clone(), vec![task_id.clone()]).await?;
+            ctx.cancellation_for(&task_id)?;
+            if let Some(result_bytes) = ctx.receive_result(&task_id) {
+                return decode_task_result(&task_id, step_name, &result_bytes);
+            }
+        }
     }
 }
 

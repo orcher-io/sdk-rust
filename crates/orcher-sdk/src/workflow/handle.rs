@@ -160,15 +160,22 @@ impl ChildWorkflowHandle {
             cached
         };
 
-        let Some(result_bytes) = cached else {
+        let result_bytes = match cached {
+            Some(result_bytes) => result_bytes,
             // Not finished yet: suspend so the runtime waits for the child.
-            return self
-                .ctx
-                .wait(
-                    format!("Waiting for child workflow {}", self.workflow_id),
-                    vec![self.workflow_id.clone()],
-                )
-                .await;
+            None => loop {
+                self.ctx
+                    .park(
+                        format!("Waiting for child workflow {}", self.workflow_id),
+                        vec![self.workflow_id.clone()],
+                    )
+                    .await?;
+                let key = format!("child:{}", self.workflow_id);
+                self.ctx.cancellation_for(&key)?;
+                if let Some(result_bytes) = self.ctx.receive_result(&key) {
+                    break result_bytes;
+                }
+            },
         };
 
         // Turn the failure sentinel into an error the workflow can catch.

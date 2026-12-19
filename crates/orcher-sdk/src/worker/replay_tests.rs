@@ -6,17 +6,27 @@
 //! does. Every activation re-runs the workflow from the start against that
 //! journal, so a step id or a clock reading that depends on how far the run
 //! had got shows up as a difference between activations.
+//!
+//! With `ORCHER_TEST_LIVE_RUNS` set to a number of runs, the runtime holds
+//! runs' code between activations, and the engine sends a run the runtime
+//! holds as sdk-core does: a continuation carrying only the new outcomes,
+//! with the calls of earlier activations put ahead of the answer. CI runs
+//! these tests both ways.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use orcher_proto::kernel::v1::{command, RunActivation};
+use orcher_proto::kernel::v1::{
+    self as kernel, command, run_activation_result, ProtocolErrorKind, Resolution, RunActivation,
+    RunActivationResult,
+};
 use orcher_proto::orcher::v1::journal_entry::Attributes;
 use orcher_proto::orcher::v1::{
     ChildWorkflowExecutionCompletedEventAttributes, ChildWorkflowExecutionStartedEventAttributes,
-    EntryType, JournalEntry, PollWorkflowExecutionResponse, StepCompletedEventAttributes,
-    TaskScheduledEventAttributes, TimerFiredEventAttributes, TimerStartedEventAttributes,
-    WorkflowExecutionStartedEventAttributes,
+    EntryType, EventReceivedEventAttributes, JournalEntry, PatchRecordedEventAttributes,
+    PollWorkflowExecutionResponse, StepCompletedEventAttributes, TaskScheduledEventAttributes,
+    TimerFiredEventAttributes, TimerStartedEventAttributes,
+    WorkflowExecutionCancelRequestedEventAttributes, WorkflowExecutionStartedEventAttributes,
 };
 use orcher_proto::prost::Message;
 use orcher_sdk_core::kernel::encoded;
@@ -35,10 +45,31 @@ const ENGINE_EPOCH_MS: i64 = 1_600_000_000_000;
 /// How far the fake engine's clock moves between two journal entries.
 const ENTRY_GAP_MS: i64 = 7_000;
 
+/// The live runs the tests' runtimes hold: `ORCHER_TEST_LIVE_RUNS`, else
+/// none.
+fn test_live_runs() -> usize {
+    std::env::var("ORCHER_TEST_LIVE_RUNS")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// What sdk-core keeps of a run the worker holds: the calls of its earlier
+/// activations, satisfied, and the last outcome its code was given.
+struct HeldByCore {
+    calls: Vec<kernel::Command>,
+    last: Resolution,
+}
+
 /// An engine that journals and resolves whatever an activation asks for.
 struct FakeEngine {
     journal: Vec<JournalEntry>,
     clock_ms: i64,
+    /// As sdk-core keeps it for a run the worker holds; unset while it holds
+    /// none.
+    held: Mutex<Option<HeldByCore>>,
+    /// Whether each activation went out as a continuation the worker took.
+    continued: Mutex<Vec<bool>>,
 }
 
 impl FakeEngine {
@@ -46,6 +77,8 @@ impl FakeEngine {
         let mut engine = Self {
             journal: Vec::new(),
             clock_ms: ENGINE_EPOCH_MS,
+            held: Mutex::new(None),
+            continued: Mutex::new(Vec::new()),
         };
         engine.append(
             EntryType::WorkflowExecutionStarted,
@@ -70,6 +103,28 @@ impl FakeEngine {
             attributes: Some(attributes),
             ..Default::default()
         });
+    }
+
+    /// Delivers an event, as a client's SendEvent would.
+    fn deliver_event(&mut self, name: &str, payload: impl serde::Serialize) {
+        self.append(
+            EntryType::EventReceived,
+            Attributes::EventReceived(EventReceivedEventAttributes {
+                event_name: name.into(),
+                payload: serde_json::to_vec(&payload).unwrap(),
+                ..Default::default()
+            }),
+        );
+    }
+
+    /// Records a request to cancel the run.
+    fn request_cancel(&mut self) {
+        self.append(
+            EntryType::WorkflowExecutionCancelRequested,
+            Attributes::WorkflowExecutionCancelRequested(
+                WorkflowExecutionCancelRequestedEventAttributes::default(),
+            ),
+        );
     }
 
     /// When the entry at `index` was recorded, in whole seconds.
@@ -155,6 +210,15 @@ impl FakeEngine {
                         ),
                     );
                 }
+                Command::RecordPatch(cmd) => {
+                    self.append(
+                        EntryType::PatchRecorded,
+                        Attributes::PatchRecorded(PatchRecordedEventAttributes {
+                            patch_id: cmd.patch_id.clone(),
+                            ..Default::default()
+                        }),
+                    );
+                }
                 Command::RecordStepResult(cmd) => {
                     self.append(
                         EntryType::StepCompleted,
@@ -228,6 +292,125 @@ fn resolved(recorded: &[u8]) -> RunActivation {
     RunActivation::decode(bytes.as_slice()).expect("a RunActivation")
 }
 
+/// Two resolutions of one outcome, as two activations carry it: whether the
+/// run had seen it before aside.
+fn same_resolution(a: &Resolution, b: &Resolution) -> bool {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    a.replaying = false;
+    b.replaying = false;
+    a == b
+}
+
+/// Whether an answer goes on with the run: commands, none of which ends it.
+fn goes_on(answer: &RunActivationResult) -> bool {
+    match &answer.outcome {
+        Some(run_activation_result::Outcome::Commands(commands)) => {
+            !commands.commands.iter().any(|call| {
+                matches!(
+                    call.what,
+                    Some(
+                        command::What::CompleteRun(_)
+                            | command::What::FailRun(_)
+                            | command::What::EndCancelled(_)
+                            | command::What::RestartFresh(_)
+                    )
+                )
+            })
+        }
+        _ => false,
+    }
+}
+
+impl FakeEngine {
+    /// The runtime's answer to the journal's activation, sent as sdk-core
+    /// sends it: as a continuation of the run the runtime holds, if sdk-core
+    /// holds it there, with the calls of earlier activations put ahead of the
+    /// answer.
+    async fn run(&self, runtime: &ExecutionRuntime, full: RunActivation) -> RunActivationResult {
+        let held = self.held.lock().unwrap().take();
+        // sdk-core resumes only after an outcome still where it was.
+        let held = held.filter(|held| {
+            full.resolutions
+                .iter()
+                .find(|r| r.sequence == held.last.sequence)
+                .is_some_and(|r| same_resolution(r, &held.last))
+        });
+        let last = full.resolutions.iter().max_by_key(|r| r.sequence).cloned();
+        let (mut answer, earlier) = match held {
+            Some(held) => {
+                let continuation = RunActivation {
+                    resolutions: full
+                        .resolutions
+                        .iter()
+                        .filter(|r| r.sequence > held.last.sequence)
+                        .cloned()
+                        .collect(),
+                    continues: true,
+                    resumes_after: held.last.sequence,
+                    ..full.clone()
+                };
+                let answer = runtime.run_activation(continuation).await;
+                let not_held = matches!(
+                    &answer.outcome,
+                    Some(run_activation_result::Outcome::ProtocolError(e))
+                        if e.kind == ProtocolErrorKind::RunNotHeld as i32
+                );
+                self.continued.lock().unwrap().push(!not_held);
+                if not_held {
+                    (runtime.run_activation(full).await, None)
+                } else {
+                    (answer, Some(held.calls))
+                }
+            }
+            None => {
+                self.continued.lock().unwrap().push(false);
+                (runtime.run_activation(full).await, None)
+            }
+        };
+        if let Some(earlier) = earlier {
+            let calls = match &mut answer.outcome {
+                Some(run_activation_result::Outcome::Commands(commands)) => {
+                    Some(&mut commands.commands)
+                }
+                _ => answer
+                    .calls_before_failure
+                    .as_mut()
+                    .map(|commands| &mut commands.commands),
+            };
+            if let Some(calls) = calls {
+                let new = std::mem::take(calls);
+                *calls = earlier.into_iter().chain(new).collect();
+            }
+        }
+        // What sdk-core keeps of the run, from the answer it was sent.
+        if runtime.holds_runs() && goes_on(&answer) {
+            if let (Some(run_activation_result::Outcome::Commands(commands)), Some(last)) =
+                (&answer.outcome, last)
+            {
+                *self.held.lock().unwrap() = Some(HeldByCore {
+                    calls: commands
+                        .commands
+                        .iter()
+                        .cloned()
+                        .map(|mut call| {
+                            call.satisfied = true;
+                            call
+                        })
+                        .collect(),
+                    last,
+                });
+            }
+        }
+        answer
+    }
+
+    /// Whether each activation so far went out as a continuation the
+    /// runtime took.
+    fn continued(&self) -> Vec<bool> {
+        self.continued.lock().unwrap().clone()
+    }
+}
+
 /// The runtime's answer to an activation, as the worker host hands it over:
 /// the activation resolved into the kernel protocol, the answer turned into
 /// what goes to the engine.
@@ -236,6 +419,11 @@ async fn answer(runtime: &ExecutionRuntime, recorded: Vec<u8>) -> Answered {
         .run_activation(resolved(&recorded))
         .await
         .encode_to_vec();
+    answered(recorded, answer)
+}
+
+/// An answer to a recorded activation, with what it goes to the engine as.
+fn answered(recorded: Vec<u8>, answer: Vec<u8>) -> Answered {
     let result =
         encoded::execution_result("run-replay", &answer).expect("the kernel takes the answer");
     Answered {
@@ -250,7 +438,9 @@ async fn answer(runtime: &ExecutionRuntime, recorded: Vec<u8>) -> Answered {
 /// recorded step left unreached by an activation that issues new work or ends
 /// the workflow.
 async fn activate(runtime: &ExecutionRuntime, engine: &FakeEngine) -> ExecutionResult {
-    let answered = answer(runtime, engine.activation()).await;
+    let recorded = engine.activation();
+    let answer = engine.run(runtime, resolved(&recorded)).await;
+    let answered = answered(recorded, answer.encode_to_vec());
     let result = &answered.result;
     if let Some(error) = &result.error {
         panic!(
@@ -292,7 +482,15 @@ async fn run_to_completion(
 }
 
 async fn runtime_with(handler: WorkflowHandlerFn) -> ExecutionRuntime {
-    let runtime = ExecutionRuntime::new(RuntimeConfig::default());
+    runtime_holding(handler, test_live_runs()).await
+}
+
+/// A runtime running `handler` that holds up to `live_runs` runs' code.
+async fn runtime_holding(handler: WorkflowHandlerFn, live_runs: usize) -> ExecutionRuntime {
+    let runtime = ExecutionRuntime::new(RuntimeConfig {
+        max_live_runs: live_runs,
+        ..RuntimeConfig::default()
+    });
     runtime
         .register_workflow_handler("under_test", handler)
         .await;
@@ -426,7 +624,9 @@ async fn workflow_time_comes_from_the_journal_and_is_the_same_on_every_replay() 
             ])
         })
     });
-    let runtime = runtime_with(handler).await;
+    // Replays every activation, which is what it checks: see
+    // `a_held_run_reads_each_time_once_where_a_replay_reads_it` for a run held.
+    let runtime = runtime_holding(handler, 0).await;
     let mut engine = FakeEngine::new();
 
     let (_, output) = run_to_completion(&runtime, &mut engine).await;
@@ -747,7 +947,9 @@ async fn is_replaying_reports_each_point_as_new_exactly_once() {
             output_of(true)
         })
     });
-    let runtime = runtime_with(handler).await;
+    // Replays every activation, which is what it checks: see
+    // `a_held_run_never_reads_as_replaying` for a run held.
+    let runtime = runtime_holding(handler, 0).await;
     let mut engine = FakeEngine::new();
 
     run_to_completion(&runtime, &mut engine).await;
@@ -951,4 +1153,324 @@ async fn an_empty_directory_does_not_pass_silently() {
         .await
         .unwrap()
         .assert_replays();
+}
+
+// ============================================================================
+// Live runs: a run's code held between activations
+// ============================================================================
+
+/// The workflow of the first test above: a task and a timer together, then a
+/// child, a closure and a task. `starts` counts how often its code starts.
+fn every_kind_of_step(starts: Arc<Mutex<u32>>) -> WorkflowHandlerFn {
+    Arc::new(move |ctx: WorkflowContext, _input| {
+        *starts.lock().unwrap() += 1;
+        Box::pin(async move {
+            let (a, slept) = futures::join!(
+                ctx.execute_task_by_name::<u32, String>("step_a", 1),
+                ctx.sleep(Duration::from_secs(5)),
+            );
+            let a = a?;
+            slept?;
+            let child: String = ctx.execute_child_workflow("child_wf", ()).await?;
+            let closure: String = ctx
+                .execute("closure_c", || async { Ok("closure ran".to_string()) })
+                .await?;
+            let b: String = ctx.execute_task_by_name("step_b", 2).await?;
+            output_of(vec![a, child, closure, b])
+        })
+    })
+}
+
+/// A run held between activations issues what it issues replayed, each
+/// activation after the first a continuation, and its code starts once.
+#[tokio::test]
+async fn a_held_run_issues_what_a_replayed_run_issues() {
+    let replayed_starts = Arc::default();
+    let replaying = runtime_holding(every_kind_of_step(Arc::clone(&replayed_starts)), 0).await;
+    let mut replayed = FakeEngine::new();
+    let (replayed_issued, replayed_output) = run_to_completion(&replaying, &mut replayed).await;
+
+    let held_starts = Arc::default();
+    let holding = runtime_holding(every_kind_of_step(Arc::clone(&held_starts)), 16).await;
+    let mut held = FakeEngine::new();
+    let (held_issued, held_output) = run_to_completion(&holding, &mut held).await;
+
+    assert_eq!(held_issued, replayed_issued);
+    assert_eq!(held_output, replayed_output);
+    let continued = held.continued();
+    assert!(continued.len() > 2, "{continued:?}");
+    assert!(!continued[0], "the first activation is a full one");
+    assert!(
+        continued[1..].iter().all(|c| *c),
+        "every later one is a continuation the runtime takes: {continued:?}"
+    );
+    assert_eq!(
+        *held_starts.lock().unwrap(),
+        1,
+        "the held code started once"
+    );
+    assert!(*replayed_starts.lock().unwrap() > 1);
+    assert_eq!(holding.held_runs(), 0, "a run that ended is not held");
+
+    // Replayed whole against the finished journal, it still replays.
+    let replay = activate(&holding, &held).await;
+    assert_eq!(completion(&replay), Some(held_output));
+}
+
+/// A held run's code runs each point once, and none of them reads as a
+/// replay.
+#[tokio::test]
+async fn a_held_run_never_reads_as_replaying() {
+    let readings: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::default();
+    let seen = Arc::clone(&readings);
+    let handler: WorkflowHandlerFn = Arc::new(move |ctx: WorkflowContext, _input| {
+        let seen = Arc::clone(&seen);
+        Box::pin(async move {
+            let read = |label: &'static str| seen.lock().unwrap().push((label, ctx.is_replaying()));
+            read("start");
+            ctx.execute_task_by_name::<u32, String>("step_a", 1).await?;
+            read("after task");
+            ctx.sleep(Duration::from_secs(60)).await?;
+            read("after timer");
+            ctx.execute("closure_c", || async { Ok(1u32) }).await?;
+            read("after closure");
+            output_of(true)
+        })
+    });
+    let runtime = runtime_holding(handler, 16).await;
+    let mut engine = FakeEngine::new();
+
+    run_to_completion(&runtime, &mut engine).await;
+
+    assert_eq!(
+        readings.lock().unwrap().clone(),
+        vec![
+            ("start", false),
+            ("after task", false),
+            ("after timer", false),
+            ("after closure", false),
+        ]
+    );
+}
+
+/// A held run's clock moves to each outcome as it comes, as a replay's does:
+/// the same readings, each taken once.
+#[tokio::test]
+async fn a_held_run_reads_each_time_once_where_a_replay_reads_it() {
+    let readings: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let seen = Arc::clone(&readings);
+    let handler: WorkflowHandlerFn = Arc::new(move |ctx: WorkflowContext, _input| {
+        let seen = Arc::clone(&seen);
+        Box::pin(async move {
+            let read = |value: i64| {
+                seen.lock().unwrap().push(value);
+                value
+            };
+            let started = read(ctx.time().now());
+            ctx.execute_task_by_name::<u32, String>("step_a", 1).await?;
+            let after_task = read(ctx.time().now());
+            ctx.sleep(Duration::from_secs(60)).await?;
+            let after_timer = read(ctx.time().now());
+            ctx.execute("closure_c", || async { Ok(1u32) }).await?;
+            let after_closure = read(ctx.time().now());
+            output_of(vec![started, after_task, after_timer, after_closure])
+        })
+    });
+    let runtime = runtime_holding(handler, 16).await;
+    let mut engine = FakeEngine::new();
+
+    let (_, output) = run_to_completion(&runtime, &mut engine).await;
+
+    let (started, task_completed, timer_fired) = (
+        engine.entry_secs(0),
+        engine.entry_secs(2),
+        engine.entry_secs(4),
+    );
+    assert_eq!(
+        output,
+        serde_json::json!([started, task_completed, timer_fired, timer_fired])
+    );
+    assert_eq!(readings.lock().unwrap().len(), 4, "each read once");
+}
+
+/// An event that comes while a held run waits on it is handed over in a
+/// continuation; so is a timed wait's deadline.
+#[tokio::test]
+async fn an_event_comes_to_a_held_run_in_a_continuation() {
+    let handler: WorkflowHandlerFn = Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let go: String = ctx.wait_for_event("go").await?;
+            // The fake engine fires a timer as soon as it starts: the deadline
+            // comes first.
+            let late: Option<String> = ctx
+                .wait_for_event_with_timeout("late", Duration::from_secs(60))
+                .await?;
+            let done: String = ctx.execute_task_by_name("after_go", 1).await?;
+            output_of((go, late, done))
+        })
+    });
+    let runtime = runtime_holding(handler, 16).await;
+    let mut engine = FakeEngine::new();
+
+    let first = activate(&runtime, &engine).await;
+    engine.apply(&first.commands);
+    assert_eq!(
+        runtime.held_runs(),
+        1,
+        "waiting on the event, the run is held"
+    );
+    engine.deliver_event("go", "now");
+    let (_, output) = run_to_completion(&runtime, &mut engine).await;
+
+    let task_id = engine
+        .journal
+        .iter()
+        .find_map(|entry| match &entry.attributes {
+            Some(Attributes::TaskScheduled(task)) => Some(task.task_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(output, serde_json::json!(["now", null, task_id]));
+    let continued = engine.continued();
+    assert!(continued[1..].iter().all(|c| *c), "{continued:?}");
+}
+
+/// A continuation the runtime cannot take where it says is refused as not
+/// held, for the kernel to send the run whole: one that resumes elsewhere,
+/// one for a run it does not hold, and one that carries a cancellation
+/// request.
+#[tokio::test]
+async fn a_continuation_the_runtime_cannot_take_is_refused_as_not_held() {
+    let handler: WorkflowHandlerFn = Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let a: String = ctx.execute_task_by_name("step_a", 1).await?;
+            let b: String = ctx.execute_task_by_name("step_b", 2).await?;
+            output_of(vec![a, b])
+        })
+    });
+    let not_held = |answer: &RunActivationResult| {
+        matches!(
+            &answer.outcome,
+            Some(run_activation_result::Outcome::ProtocolError(e))
+                if e.kind == ProtocolErrorKind::RunNotHeld as i32
+        )
+    };
+    let runtime = runtime_holding(handler, 16).await;
+    let mut engine = FakeEngine::new();
+    let first_activation = resolved(&engine.activation());
+    let held_through = last_of(&first_activation);
+    let first = activate(&runtime, &engine).await;
+    engine.apply(&first.commands);
+    assert_eq!(runtime.held_runs(), 1);
+
+    let continuation = |full: RunActivation, after: u64| RunActivation {
+        resolutions: full
+            .resolutions
+            .iter()
+            .filter(|r| r.sequence > after)
+            .cloned()
+            .collect(),
+        continues: true,
+        resumes_after: after,
+        ..full
+    };
+    // Resuming after an outcome other than the last one its code was given.
+    let full = resolved(&engine.activation());
+    let answer = runtime
+        .run_activation(continuation(full.clone(), held_through + 1))
+        .await;
+    assert!(not_held(&answer), "{answer:?}");
+    assert_eq!(runtime.held_runs(), 0, "what was held is dropped");
+
+    // Not held at all.
+    let answer = runtime
+        .run_activation(continuation(full.clone(), held_through))
+        .await;
+    assert!(not_held(&answer), "{answer:?}");
+
+    // Held again by a full activation, then sent a cancellation request.
+    let answer = runtime.run_activation(full).await;
+    assert!(matches!(
+        answer.outcome,
+        Some(run_activation_result::Outcome::Commands(_))
+    ));
+    assert_eq!(runtime.held_runs(), 1);
+    let held_through = last_of(&resolved(&engine.activation()));
+    engine.request_cancel();
+    let answer = runtime
+        .run_activation(continuation(resolved(&engine.activation()), held_through))
+        .await;
+    assert!(not_held(&answer), "{answer:?}");
+}
+
+/// The sequence of the last outcome an activation carries.
+fn last_of(activation: &RunActivation) -> u64 {
+    activation
+        .resolutions
+        .iter()
+        .map(|r| r.sequence)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Over its limit, the runtime drops the run activated least recently, and
+/// tells sdk-core, which sends that run whole next time.
+#[tokio::test]
+async fn the_run_activated_least_recently_is_dropped_over_the_limit() {
+    let runtime = runtime_holding(charge_then_ship(), 1).await;
+    let released: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&released);
+    runtime.on_run_released(Arc::new(move |run_id: &str| {
+        seen.lock().unwrap().push(run_id.to_string())
+    }));
+    let engine = FakeEngine::new();
+    let for_run = |run_id: &str| {
+        let mut activation = resolved(&engine.activation());
+        activation.run.as_mut().unwrap().run_id = run_id.into();
+        activation
+    };
+
+    runtime.run_activation(for_run("run-a")).await;
+    assert_eq!(runtime.held_runs(), 1);
+    assert!(released.lock().unwrap().is_empty());
+    runtime.run_activation(for_run("run-b")).await;
+    assert_eq!(runtime.held_runs(), 1);
+    assert_eq!(*released.lock().unwrap(), ["run-a"]);
+}
+
+/// `patched` asked in a continuation counts the steps the run's code reached
+/// in its earlier activations as issued, as a replay that reaches them again
+/// does: a new run takes the new path held or replayed.
+#[tokio::test]
+async fn patched_in_a_held_run_takes_the_path_a_replay_takes() {
+    let handler = || -> WorkflowHandlerFn {
+        Arc::new(|ctx: WorkflowContext, _input| {
+            Box::pin(async move {
+                let a: String = ctx.execute_task_by_name("step_a", 1).await?;
+                let checked = if ctx.patched("fraud-check") {
+                    let checked: String = ctx.execute_task_by_name("check", 2).await?;
+                    Some(checked)
+                } else {
+                    None
+                };
+                let b: String = ctx.execute_task_by_name("step_b", 3).await?;
+                output_of((a, checked.is_some(), b))
+            })
+        })
+    };
+    let replaying = runtime_holding(handler(), 0).await;
+    let mut replayed = FakeEngine::new();
+    let (replayed_issued, replayed_output) = run_to_completion(&replaying, &mut replayed).await;
+    let holding = runtime_holding(handler(), 16).await;
+    let mut held = FakeEngine::new();
+    let (held_issued, held_output) = run_to_completion(&holding, &mut held).await;
+
+    assert_eq!(
+        replayed_output[1],
+        serde_json::json!(true),
+        "a new run takes the new path"
+    );
+    assert_eq!(held_issued, replayed_issued);
+    assert_eq!(held_output, replayed_output);
+    assert!(held.continued()[1..].iter().all(|c| *c));
 }
