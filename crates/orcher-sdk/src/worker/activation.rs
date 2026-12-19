@@ -250,6 +250,9 @@ pub(crate) fn load(activation: RunActivation, namespace: &str) -> Result<Loaded,
         }
         _ => ctx,
     };
+    // What places a `patched` call: the markers the history holds and every
+    // step it records, sent whole on every activation.
+    let ctx = ctx.with_history_marks(activation.recorded_patches, activation.recorded_steps);
 
     let mut asked = Vec::new();
     for (position, resolution) in activation.resolutions.iter().enumerate() {
@@ -468,7 +471,8 @@ pub(crate) fn answer(
 
 /// Every durable call, in issue order: the new commands as issued, with the
 /// steps answered from history (reached, but not issued) marked satisfied
-/// in their place among them.
+/// in their place among them, and each `patched` answer in its place. What
+/// was reached before a command that ends the run goes ahead of it.
 fn commands(issued: Vec<Command>, reached: Vec<ReachedStep>) -> Vec<Command> {
     let issued_steps: HashMap<(StepKind, String), usize> = issued
         .iter()
@@ -492,6 +496,12 @@ fn commands(issued: Vec<Command>, reached: Vec<ReachedStep>) -> Vec<Command> {
                 }
             }
             reached.next();
+        } else if is_terminal(&command) {
+            for step in reached.by_ref() {
+                if !was_issued(&step) {
+                    out.push(satisfied(step));
+                }
+            }
         }
         out.push(command);
     }
@@ -529,12 +539,27 @@ fn satisfied(step: ReachedStep) -> Command {
     let seq = match step.kind {
         StepKind::Task => kernel_sequence("task", &step.id),
         StepKind::Timer => kernel_sequence("timer", &step.id),
-        StepKind::Child => None,
+        StepKind::Value => kernel_sequence("value", &step.id),
+        StepKind::Child | StepKind::Patch => None,
     }
     .unwrap_or_default();
     let (work_type, length) = match step.called {
         Called::Work(work_type) => (work_type, None),
         Called::Timer(length) => (String::new(), Some(length)),
+        Called::Value => (String::new(), None),
+        // Not a step: the answer goes as it was given, for sdk-core to hold
+        // to the patch rule, and records a marker when it is the first to
+        // take the new path.
+        Called::Patch { taken, sequence } => {
+            return Command {
+                seq: sequence,
+                what: Some(command::What::Patch(kernel::Patch {
+                    patch_id: step.id,
+                    taken,
+                })),
+                ..Default::default()
+            };
+        }
     };
     let (step_id, what) = match step.kind {
         StepKind::Task => (
@@ -559,6 +584,12 @@ fn satisfied(step: ReachedStep) -> Command {
                 ..Default::default()
             }),
         ),
+        // A value read back: its id, no outcome.
+        StepKind::Value => (
+            step.id,
+            command::What::RecordValue(kernel::RecordValue::default()),
+        ),
+        StepKind::Patch => unreachable!("a patch answer is not a satisfied step"),
     };
     Command {
         seq,
@@ -883,6 +914,11 @@ mod tests {
             called: match kind {
                 StepKind::Timer => Called::Timer(Duration::from_secs(90)),
                 StepKind::Task | StepKind::Child => Called::Work("charge".into()),
+                StepKind::Value => Called::Value,
+                StepKind::Patch => Called::Patch {
+                    taken: true,
+                    sequence: 0,
+                },
             },
         }
     }
@@ -1716,5 +1752,150 @@ mod tests {
             started.random_seed.truncate(8);
         }
         assert!(load(short_seed, "contract").is_err());
+    }
+
+    /// A run under the kernel's scheme whose history settled each of
+    /// `settled` (step id, JSON value) and holds the `patches` markers.
+    fn with_history(settled: &[(&str, &str)], patches: &[&str]) -> RunActivation {
+        let mut activation = under_the_kernel("lineage-1");
+        for (step_id, value) in settled {
+            activation.resolutions.push(Resolution {
+                step_id: step_id.to_string(),
+                replaying: true,
+                what: Some(resolution::What::Step(kernel::StepSettled {
+                    outcome: Some(Outcome {
+                        result: Some(outcome::Result::Value(data(value.as_bytes().to_vec()))),
+                        end: End::Completed as i32,
+                        attempts: 1,
+                    }),
+                })),
+                ..Default::default()
+            });
+        }
+        activation.recorded_steps = settled.iter().map(|(id, _)| id.to_string()).collect();
+        activation.recorded_patches = patches.iter().map(|p| p.to_string()).collect();
+        activation
+    }
+
+    /// The calls the code made so far, as the activation's answer sends them.
+    fn calls_of(ctx: &WorkflowContext) -> Vec<Command> {
+        let issued = ctx
+            .take_commands()
+            .into_iter()
+            .map(|issued| kernel_command(issued, "orders", true))
+            .collect();
+        commands(issued, ctx.take_reached_steps())
+    }
+
+    /// Each call as (seq, kind and id, satisfied), a patch as its answer.
+    fn shown(calls: &[Command]) -> Vec<(u64, String, bool)> {
+        calls
+            .iter()
+            .map(|call| {
+                let what = match call.what.as_ref().unwrap() {
+                    command::What::Patch(patch) => {
+                        format!("patch {}={}", patch.patch_id, patch.taken)
+                    }
+                    command::What::RecordValue(_) => format!("value {}", call.step_id),
+                    command::What::CompleteRun(_) => "complete".to_string(),
+                    _ => call.step_id.clone(),
+                };
+                (call.seq, what, call.satisfied)
+            })
+            .collect()
+    }
+
+    /// A new run takes the new path; the answer goes before the step it
+    /// guards, numbered as that step, and an id asked again repeats its
+    /// answer without sending it again.
+    #[tokio::test]
+    async fn a_new_run_takes_the_patch() {
+        let ctx = load(with_history(&[], &[]), "contract").unwrap().ctx;
+        assert!(ctx.patched("fraud-check"));
+        let _: crate::Result<bool> =
+            crate::workflow::drive(&ctx, ctx.execute_task_by_name("check_fraud", 1)).await;
+        assert!(ctx.patched("fraud-check"));
+        assert_eq!(
+            shown(&calls_of(&ctx)),
+            [
+                (0, "patch fraud-check=true".to_string(), false),
+                (0, "task-0".to_string(), false),
+            ]
+        );
+    }
+
+    /// A run whose history records a step past the patch's place passed it on
+    /// old code: it keeps the old path, the answer in its place among the
+    /// steps read back.
+    #[tokio::test]
+    async fn a_run_past_the_patch_keeps_the_old_path() {
+        let activation = with_history(&[("task-0", "1"), ("task-1", "2")], &[]);
+        let ctx = load(activation, "contract").unwrap().ctx;
+        let _: u32 = ctx.execute_task_by_name("charge", 1).await.unwrap();
+        assert!(!ctx.patched("fraud-check"));
+        let _: u32 = ctx.execute_task_by_name("ship", 1).await.unwrap();
+        assert_eq!(
+            shown(&calls_of(&ctx)),
+            [
+                (0, "task-0".to_string(), true),
+                (1, "patch fraud-check=false".to_string(), false),
+                (1, "task-1".to_string(), true),
+            ]
+        );
+    }
+
+    /// A run that has replayed all its history, a closure's value included,
+    /// takes the new path; the value read back goes in its place, satisfied.
+    #[tokio::test]
+    async fn a_run_at_the_end_of_its_history_takes_the_patch() {
+        let activation = with_history(&[("task-0", "1"), ("value-1", "7")], &[]);
+        let ctx = load(activation, "contract").unwrap().ctx;
+        let _: u32 = ctx.execute_task_by_name("charge", 1).await.unwrap();
+        let read: u32 = ctx.execute("pick", || async { Ok(99u32) }).await.unwrap();
+        assert_eq!(read, 7, "the value is read back, not run again");
+        assert!(ctx.patched("fraud-check"));
+        assert_eq!(
+            shown(&calls_of(&ctx)),
+            [
+                (0, "task-0".to_string(), true),
+                (1, "value value-1".to_string(), true),
+                (2, "patch fraud-check=true".to_string(), false),
+            ]
+        );
+    }
+
+    /// A run whose history holds the patch's marker takes the new path,
+    /// wherever the code asks.
+    #[tokio::test]
+    async fn a_recorded_marker_answers_true() {
+        let activation = with_history(&[("task-0", "1"), ("task-1", "2")], &["fraud-check"]);
+        let ctx = load(activation, "contract").unwrap().ctx;
+        assert!(ctx.patched("fraud-check"));
+        assert!(!ctx.patched("other"));
+    }
+
+    /// An answer given before the run ends goes ahead of the command that
+    /// ends it.
+    #[test]
+    fn a_patch_goes_ahead_of_the_end_of_the_run() {
+        let end = Command {
+            what: Some(command::What::CompleteRun(kernel::CompleteRun::default())),
+            ..Default::default()
+        };
+        let patch = ReachedStep {
+            kind: StepKind::Patch,
+            id: "fraud-check".into(),
+            called: Called::Patch {
+                taken: true,
+                sequence: 3,
+            },
+        };
+        assert_eq!(
+            shown(&commands(vec![end], vec![patch])),
+            [
+                (3, "patch fraud-check=true".to_string(), false),
+                (0, "complete".to_string(), false),
+            ]
+        );
     }
 }

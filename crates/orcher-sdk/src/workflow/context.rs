@@ -25,6 +25,13 @@ pub(crate) enum StepKind {
     Timer,
     /// A child workflow, by its workflow id.
     Child,
+    /// A closure's value read back from history. It sends no work, but it
+    /// is sent in its place among the calls, satisfied, so that a later
+    /// [`patched`](WorkflowContext::patched) call is placed after it.
+    Value,
+    /// A [`patched`](WorkflowContext::patched) answer, by its patch id. Not a
+    /// step: it is kept in this list only for its place among the steps.
+    Patch,
 }
 
 /// A step the code reached in an activation.
@@ -48,6 +55,15 @@ pub(crate) enum Called {
     Work(String),
     /// A timer of this length.
     Timer(Duration),
+    /// A closure's value, read back from history.
+    Value,
+    /// A `patched` answer, asked when the step sequence stood at `sequence`.
+    Patch {
+        /// The answer the code got.
+        taken: bool,
+        /// The number the next step takes; a patch takes none of its own.
+        sequence: u64,
+    },
 }
 
 /// A closure of the workflow's own that is running; see
@@ -318,6 +334,17 @@ pub(crate) struct ContextState {
     /// wait whose result does not come before the request: the same wait on every
     /// replay, since the code's order and the history's order are both fixed.
     pub(crate) cancel_delivered: bool,
+    /// The patch ids whose markers the run's history holds; see
+    /// [`WorkflowContext::patched`].
+    pub(crate) recorded_patches: HashSet<String>,
+    /// Every step the run's history records, by the key its outcome is named
+    /// by: a task's or timer's step id, a child's workflow id, a closure's
+    /// step id.
+    pub(crate) recorded_steps: Vec<String>,
+    /// The ids of the closures the code ran in this activation (not read back).
+    pub(crate) values_run: HashSet<String>,
+    /// Each patch id asked in this activation, with its first answer.
+    pub(crate) patch_answers: HashMap<String, bool>,
 }
 
 impl ContextState {
@@ -463,6 +490,10 @@ impl WorkflowContext {
             cancel_requested: false,
             cancel_requested_order: None,
             cancel_delivered: false,
+            recorded_patches: HashSet::new(),
+            recorded_steps: Vec::new(),
+            values_run: HashSet::new(),
+            patch_answers: HashMap::new(),
         };
 
         let ctx = Self {
@@ -501,6 +532,21 @@ impl WorkflowContext {
             StepIds::Kernel { .. } => kernel_ids::id_for(kind, sequence),
             StepIds::Own => own(),
         }
+    }
+
+    /// The patch markers the run's history holds and every step it records,
+    /// as the activation hands them over; see [`patched`](Self::patched).
+    pub(crate) fn with_history_marks(
+        self,
+        recorded_patches: Vec<String>,
+        recorded_steps: Vec<String>,
+    ) -> Self {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.recorded_patches = recorded_patches.into_iter().collect();
+            state.recorded_steps = recorded_steps;
+        }
+        self
     }
 
     /// Whether the run is under the kernel's step-id scheme.
@@ -2130,12 +2176,84 @@ impl WorkflowContext {
         &self.execution.task_queue
     }
 
+    /// Whether this run takes the new path of a change guarded by `patch_id`.
+    ///
+    /// Wrap a change to the workflow's code in `if ctx.patched("id") { new } else { old }`
+    /// and runs already in flight keep replaying the path they took, while new work
+    /// takes the new one:
+    ///
+    /// - A run whose history already passed this point on code without the patch
+    ///   (history records steps the code has not reached yet) gets `false`, and
+    ///   replays the old path.
+    /// - A run that reaches this point with no recorded step ahead of it (a new run,
+    ///   or one that has replayed all its history) gets `true`. The engine records a
+    ///   marker for the patch with the run's next steps and labels the run
+    ///   `orcher.patch.<id>`, so the run answers `true` here from then on.
+    /// - Asked again in the same activation, an id gets its first answer.
+    ///
+    /// The answer is deterministic: it depends only on the run's history and where the
+    /// code asks. It does not advance the step sequence, so adding a `patched` call
+    /// never shifts the ids of later steps.
+    ///
+    /// Once no run older than the patch is left (find them by the missing label), drop
+    /// the old branch and keep the call, or keep only the new code. A run that took the
+    /// new path and then meets code with the call removed simply replays the new path.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// async fn checkout(ctx: WorkflowContext, order: String) -> Result<()> {
+    ///     if ctx.patched("fraud-check") {
+    ///         let _: bool = ctx.execute_task("check_fraud", order.clone()).await?;
+    ///     }
+    ///     let _: String = ctx.execute_task("charge", order).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `patch_id` is empty.
+    pub fn patched(&self, patch_id: &str) -> bool {
+        assert!(!patch_id.is_empty(), "patched() needs a patch id");
+        let mut state = self.state.lock().unwrap();
+        if let Some(&first) = state.patch_answers.get(patch_id) {
+            return first;
+        }
+        let taken = state.recorded_patches.contains(patch_id) || {
+            let issued: HashSet<&str> = state
+                .reached_steps
+                .iter()
+                .filter(|step| step.kind != StepKind::Patch)
+                .map(|step| step.id.as_str())
+                .chain(state.values_run.iter().map(String::as_str))
+                .collect();
+            state
+                .recorded_steps
+                .iter()
+                .all(|step| issued.contains(step.as_str()))
+        };
+        state.patch_answers.insert(patch_id.to_string(), taken);
+        // Sent in its place among the steps: sdk-core holds the answer to the
+        // steps issued before it.
+        let sequence = state.sequence;
+        state.progress += 1;
+        state.reached_steps.push(ReachedStep {
+            kind: StepKind::Patch,
+            id: patch_id.to_string(),
+            called: Called::Patch { taken, sequence },
+        });
+        taken
+    }
+
     /// Returns the workflow's version string, a metadata label only.
     ///
     /// It is an identifier for metrics and inventory, not a replay-safety mechanism: the
     /// engine does not gate or route replay by version. To change workflow logic safely,
-    /// run the new code under a new workflow name alongside the old one, or reset the
-    /// execution. Do not branch on this value.
+    /// guard the change with [`patched`](Self::patched), run the new code under a new
+    /// workflow name alongside the old one, or reset the execution. Do not branch on this
+    /// value.
     pub fn version(&self) -> &str {
         &self.version
     }

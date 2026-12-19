@@ -372,12 +372,20 @@ where
         );
 
         let (replaying, cached_result) = {
-            let state = ctx.state.lock().unwrap();
+            let mut state = ctx.state.lock().unwrap();
             let replaying = state.replaying;
             let cached_result = state.pending_task_results.get(&step_id).cloned();
             if replaying && cached_result.is_some() {
                 // Read back, not waited for: the clock stays where the first run had it.
                 state.received(&step_id);
+                // Sent in its place, satisfied, so a later `patched` call is
+                // placed after it.
+                state.progress += 1;
+                state.reached_steps.push(crate::workflow::ReachedStep {
+                    kind: crate::workflow::StepKind::Value,
+                    id: step_id.clone(),
+                    called: crate::workflow::Called::Value,
+                });
             }
             (replaying, cached_result)
         }; // Released before the closure is awaited.
@@ -436,6 +444,7 @@ where
             "Executing closure (fresh execution)"
         );
 
+        ctx.state.lock().unwrap().values_run.insert(step_id.clone());
         let exec_result = {
             // What drives the workflow waits for this before it concludes
             // that the code has stopped.
