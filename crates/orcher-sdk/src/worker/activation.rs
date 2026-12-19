@@ -556,6 +556,7 @@ fn satisfied(step: ReachedStep) -> Command {
                 what: Some(command::What::Patch(kernel::Patch {
                     patch_id: step.id,
                     taken,
+                    ..Default::default()
                 })),
                 ..Default::default()
             };
