@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.18.5](https://github.com/orcher-io/sdk-rust/compare/v0.18.4...v0.18.5) (2026-12-20)
+
+
+### Features
+
+* **contract:** the stress harness drives actor operations ([#144](https://github.com/orcher-io/sdk-rust/issues/144)) ([6c66b0b](https://github.com/orcher-io/sdk-rust/commit/6c66b0b399cc30f747b65adb1c73fdbc47ba31b3))
+* guard a change to a workflow with ctx.patched(id) ([#153](https://github.com/orcher-io/sdk-rust/issues/153)) ([b1f3776](https://github.com/orcher-io/sdk-rust/commit/b1f3776007b71b59a89279c22b1565f9ac648e2d))
+* let a task declare its dispatch priority ([#152](https://github.com/orcher-io/sdk-rust/issues/152)) ([3561650](https://github.com/orcher-io/sdk-rust/commit/35616507467d1186ab07fecc092b978d13766a75))
+* name the operation making an actor state write ([#146](https://github.com/orcher-io/sdk-rust/issues/146)) ([e156184](https://github.com/orcher-io/sdk-rust/commit/e156184549b6fbef646fd54f6dc3405322803080))
+* record each ctx.execute closure's result as soon as it finishes ([#149](https://github.com/orcher-io/sdk-rust/issues/149)) ([c7f9c91](https://github.com/orcher-io/sdk-rust/commit/c7f9c913324af20be57e2ab304bc936fb2795a79))
+* replay recorded and exported runs against workflow code with replay_histories ([#150](https://github.com/orcher-io/sdk-rust/issues/150)) ([3231297](https://github.com/orcher-io/sdk-rust/commit/32312974f736c32c1f3fa82d55d53a43705ad49d))
+* **worker:** hold the live runs sdk-core says to, and drop the ones it releases ([#156](https://github.com/orcher-io/sdk-rust/issues/156)) ([8394234](https://github.com/orcher-io/sdk-rust/commit/83942343699a5e5c2612d5864c5bd9c37a763da4))
+* **worker:** live runs: hold a workflow's code between activations ([#155](https://github.com/orcher-io/sdk-rust/issues/155)) ([f829c6d](https://github.com/orcher-io/sdk-rust/commit/f829c6de57028300e524fb0e9226ee99aaa52b7d))
+* **worker:** report the runtime's pressure, and stop claiming work over a limit ([#157](https://github.com/orcher-io/sdk-rust/issues/157)) ([b466585](https://github.com/orcher-io/sdk-rust/commit/b46658539e6ead39a2ef53f2990fc92290348104))
+* **worker:** run verify activations for release checks ([#154](https://github.com/orcher-io/sdk-rust/issues/154)) ([6e4f295](https://github.com/orcher-io/sdk-rust/commit/6e4f2957ca2e46701e559b7ce01619aa5f8799f8))
+
+
+### Bug Fixes
+
+* keep the TracingInterceptor's span open for the whole execution ([#151](https://github.com/orcher-io/sdk-rust/issues/151)) ([77c0f89](https://github.com/orcher-io/sdk-rust/commit/77c0f89c074a48fc5af28cf61167083e3e13e781))
+
 ## [0.18.4](https://github.com/orcher-io/sdk-rust/compare/v0.18.3...v0.18.4) (2026-12-11)
 
 
