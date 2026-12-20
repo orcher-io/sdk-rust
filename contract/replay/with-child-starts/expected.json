@@ -1490,6 +1490,7 @@
             }
           ],
           "orphan_policy": "Cancel",
+          "priority": 0,
           "retry_policy": null,
           "sequence": 0,
           "task_queue": "contract",
@@ -1743,6 +1744,7 @@
             }
           ],
           "orphan_policy": "Cancel",
+          "priority": 0,
           "retry_policy": null,
           "sequence": 0,
           "task_queue": "contract",
@@ -2114,6 +2116,7 @@
             }
           ],
           "orphan_policy": "Cancel",
+          "priority": 0,
           "retry_policy": null,
           "sequence": 0,
           "task_queue": "contract",
@@ -2140,6 +2143,7 @@
             }
           ],
           "orphan_policy": "Cancel",
+          "priority": 0,
           "retry_policy": null,
           "sequence": 1,
           "task_queue": "contract",
@@ -2180,6 +2184,7 @@
             }
           ],
           "orphan_policy": "Cancel",
+          "priority": 0,
           "retry_policy": null,
           "sequence": 1,
           "task_queue": "contract",
