@@ -289,7 +289,11 @@ impl Answered {
 /// it to the language.
 fn resolved(recorded: &[u8]) -> RunActivation {
     let bytes = encoded::resolve_recorded(recorded, "default").expect("the activation resolves");
-    RunActivation::decode(bytes.as_slice()).expect("a RunActivation")
+    let mut activation = RunActivation::decode(bytes.as_slice()).expect("a RunActivation");
+    // sdk-core tells a worker with live runs to hold each run while it has a
+    // place for it, as it does here; a worker without them reads nothing.
+    activation.hold = true;
+    activation
 }
 
 /// Two resolutions of one outcome, as two activations carry it: whether the
@@ -1456,16 +1460,28 @@ fn last_of(activation: &RunActivation) -> u64 {
         .unwrap_or(0)
 }
 
-/// Over its limit, the runtime drops the run activated least recently, and
-/// tells sdk-core, which sends that run whole next time.
+/// sdk-core decides which runs are held: told to hold more runs than its
+/// limit, the runtime holds them all, dropping none on its own.
 #[tokio::test]
-async fn the_run_activated_least_recently_is_dropped_over_the_limit() {
+async fn the_runtime_drops_no_run_on_its_own() {
     let runtime = runtime_holding(charge_then_ship(), 1).await;
-    let released: Arc<Mutex<Vec<String>>> = Arc::default();
-    let seen = Arc::clone(&released);
-    runtime.on_run_released(Arc::new(move |run_id: &str| {
-        seen.lock().unwrap().push(run_id.to_string())
-    }));
+    let engine = FakeEngine::new();
+    let for_run = |run_id: &str| {
+        let mut activation = resolved(&engine.activation());
+        activation.run.as_mut().unwrap().run_id = run_id.into();
+        activation
+    };
+
+    runtime.run_activation(for_run("run-a")).await;
+    runtime.run_activation(for_run("run-b")).await;
+    assert_eq!(runtime.held_runs(), 2);
+}
+
+/// The runs an activation names to release are dropped before it runs, and
+/// a run it does not say to hold is not held.
+#[tokio::test]
+async fn the_runtime_drops_the_runs_sdk_core_releases() {
+    let runtime = runtime_holding(charge_then_ship(), 1).await;
     let engine = FakeEngine::new();
     let for_run = |run_id: &str| {
         let mut activation = resolved(&engine.activation());
@@ -1475,10 +1491,15 @@ async fn the_run_activated_least_recently_is_dropped_over_the_limit() {
 
     runtime.run_activation(for_run("run-a")).await;
     assert_eq!(runtime.held_runs(), 1);
-    assert!(released.lock().unwrap().is_empty());
-    runtime.run_activation(for_run("run-b")).await;
-    assert_eq!(runtime.held_runs(), 1);
-    assert_eq!(*released.lock().unwrap(), ["run-a"]);
+    let mut next = for_run("run-b");
+    next.release_runs = vec!["run-a".into()];
+    runtime.run_activation(next).await;
+    assert_eq!(runtime.held_runs(), 1, "run-a released, run-b held");
+
+    let mut not_held = for_run("run-c");
+    not_held.hold = false;
+    runtime.run_activation(not_held).await;
+    assert_eq!(runtime.held_runs(), 1, "run-c is not held");
 }
 
 /// `patched` asked in a continuation counts the steps the run's code reached

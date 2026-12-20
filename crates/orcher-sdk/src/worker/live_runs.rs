@@ -7,9 +7,9 @@
 //!
 //! With live runs, the worker holds the code of up to
 //! [`WorkerConfig::max_live_runs`](crate::worker::WorkerConfig::max_live_runs)
-//! runs where it waits. The run's next activation is a continuation carrying
-//! only the new outcomes: they are loaded into the run's context, every
-//! parked step looks again
+//! runs where it waits, the runs sdk-core tells it to hold. The run's next
+//! activation is a continuation carrying only the new outcomes: they are
+//! loaded into the run's context, every parked step looks again
 //! ([`WorkflowContext::continue_activation`](crate::workflow::WorkflowContext)),
 //! and the code goes on from where it stopped. The engine and sdk-core see
 //! what they would of a full replay: sdk-core puts the calls of earlier
@@ -17,7 +17,7 @@
 //! run that is not held is sent whole, and runs from the start as before.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::error::Error;
 use crate::payload::Payload;
@@ -40,9 +40,6 @@ pub(crate) fn max_live_runs_from_env() -> usize {
 /// A workflow's code, started and left where it waits.
 pub(crate) type RunningCode = BoxFuture<'static, Result<Payload, Error>>;
 
-/// Tells sdk-core a run is no longer held, so it is next sent whole.
-pub(crate) type Release = Arc<dyn Fn(&str) + Send + Sync>;
-
 /// A run whose code the worker holds, suspended where it last waited.
 pub(crate) struct HeldRun {
     pub(crate) ctx: WorkflowContext,
@@ -52,28 +49,24 @@ pub(crate) struct HeldRun {
     pub(crate) last_sequence: u64,
 }
 
-/// The runs this worker holds, at most `max_runs`, the least recently
-/// activated dropped first. A dropped run's code is dropped where it waits.
+/// The runs this worker holds between activations.
+///
+/// sdk-core decides which runs are held (`kernel_holds_live_runs`): an
+/// activation says whether to hold its run once it waits (`hold`), and names
+/// the runs to release (`release_runs`), whose places sdk-core gave to other
+/// runs. The worker drops no run on its own, so a cap below the number of
+/// active runs keeps the runs it holds rather than trading them away. A
+/// dropped run's code is dropped where it waits.
 pub(crate) struct LiveRuns {
     max_runs: usize,
-    held: Mutex<Held>,
-    release: Mutex<Option<Release>>,
-}
-
-#[derive(Default)]
-struct Held {
-    /// Each run held, with when it was last kept: the lowest is dropped
-    /// first.
-    runs: HashMap<String, (u64, HeldRun)>,
-    kept: u64,
+    runs: Mutex<HashMap<String, HeldRun>>,
 }
 
 impl LiveRuns {
     pub(crate) fn new(max_runs: usize) -> Self {
         Self {
             max_runs,
-            held: Mutex::default(),
-            release: Mutex::new(None),
+            runs: Mutex::default(),
         }
     }
 
@@ -82,64 +75,40 @@ impl LiveRuns {
         self.max_runs > 0
     }
 
-    /// Has `release` told of each run dropped over the limit.
-    pub(crate) fn on_release(&self, release: Release) {
-        *self.release.lock().unwrap() = Some(release);
-    }
-
     /// The held run, no longer held: it is held again with [`keep`](Self::keep).
     pub(crate) fn take(&self, run_id: &str) -> Option<HeldRun> {
-        self.held
-            .lock()
-            .unwrap()
-            .runs
-            .remove(run_id)
-            .map(|(_, run)| run)
+        self.runs.lock().unwrap().remove(run_id)
     }
 
-    /// Holds `run`, dropping the least recently activated run over the limit.
+    /// Holds `run`.
     pub(crate) fn keep(&self, run_id: String, run: HeldRun) {
-        if !self.enabled() {
+        if self.enabled() {
+            self.runs.lock().unwrap().insert(run_id, run);
+        }
+    }
+
+    /// Drops the runs sdk-core released: their next activations come whole.
+    pub(crate) fn release(&self, run_ids: &[String]) {
+        if run_ids.is_empty() {
             return;
         }
-        let dropped = {
-            let mut held = self.held.lock().unwrap();
-            held.kept += 1;
-            let kept = held.kept;
-            held.runs.insert(run_id, (kept, run));
-            let mut dropped = Vec::new();
-            while held.runs.len() > self.max_runs {
-                let oldest = held
-                    .runs
-                    .iter()
-                    .min_by_key(|(_, (kept, _))| *kept)
-                    .map(|(run_id, _)| run_id.clone())
-                    .expect("more runs than the limit");
-                if let Some((_, run)) = held.runs.remove(&oldest) {
-                    dropped.push((oldest, run));
-                }
-            }
-            dropped
+        let released: Vec<HeldRun> = {
+            let mut runs = self.runs.lock().unwrap();
+            run_ids.iter().filter_map(|id| runs.remove(id)).collect()
         };
         // Dropped outside the lock: dropping a run's code runs its drops.
-        let release = self.release.lock().unwrap().clone();
-        for (run_id, run) in dropped {
-            drop(run);
-            if let Some(release) = &release {
-                release(&run_id);
-            }
-        }
+        drop(released);
     }
 
     /// How many runs are held.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.held.lock().unwrap().runs.len()
+        self.runs.lock().unwrap().len()
     }
 
     /// Drops every run, as the worker stops.
     pub(crate) fn clear(&self) {
-        let runs = std::mem::take(&mut self.held.lock().unwrap().runs);
+        let runs = std::mem::take(&mut *self.runs.lock().unwrap());
         drop(runs);
     }
 }
