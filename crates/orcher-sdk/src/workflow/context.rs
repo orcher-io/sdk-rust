@@ -344,6 +344,9 @@ pub(crate) struct ContextState {
     /// by: a task's or timer's step id, a child's workflow id, a closure's
     /// step id.
     pub(crate) recorded_steps: Vec<String>,
+    /// A verify activation (a release check's): the code is replayed against
+    /// the history and runs nothing it does not record.
+    pub(crate) verifying: bool,
     /// The ids of the closures the code ran in this activation (not read back).
     pub(crate) values_run: HashSet<String>,
     /// Each patch id asked in this activation, with its first answer.
@@ -500,6 +503,7 @@ impl WorkflowContext {
             cancel_delivered: false,
             recorded_patches: HashSet::new(),
             recorded_steps: Vec::new(),
+            verifying: false,
             values_run: HashSet::new(),
             patch_answers: HashMap::new(),
             issued_before: HashSet::new(),
@@ -552,6 +556,13 @@ impl WorkflowContext {
         recorded_steps: Vec<String>,
     ) -> Self {
         self.set_history_marks(recorded_patches, recorded_steps);
+        self
+    }
+
+    /// Marks the activation a verify activation (a release check's): a
+    /// closure whose value the history does not record is not run.
+    pub(crate) fn verifying(self, verifying: bool) -> Self {
+        self.state.lock().unwrap().verifying = verifying;
         self
     }
 

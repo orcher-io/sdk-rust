@@ -199,6 +199,10 @@ impl ExecutionRuntime {
             .map(|run| run.run_id.clone())
             .unwrap_or_default();
         let last_sequence = crate::worker::activation::last_sequence(&activation);
+        // A release check's activation replays the run under the code being
+        // checked, which need not be the code running it: it neither takes
+        // nor leaves the run's held code.
+        let verify = activation.mode == orcher_proto::kernel::v1::ActivationMode::Verify as i32;
         let (ctx, input, asked, held) = if activation.continues {
             // Only a run held where the kernel says it stopped goes on: any
             // other is sent whole at once.
@@ -216,7 +220,9 @@ impl ExecutionRuntime {
         } else {
             // A run sent whole runs from the start: what was held of it is
             // dropped.
-            drop(self.live.take(&run_id));
+            if !verify {
+                drop(self.live.take(&run_id));
+            }
             let loaded = crate::worker::activation::load(activation, &self.config.namespace)?;
             (loaded.ctx, loaded.input, loaded.asked, None)
         };
@@ -269,6 +275,7 @@ impl ExecutionRuntime {
         // Held on while its code waits on a step and the answer goes on with
         // the run; a run that ended, failed, or could not be answered is not.
         if self.live.enabled()
+            && !verify
             && suspended
             && produced.failure.is_none()
             && !produced.issued.iter().any(is_terminal)

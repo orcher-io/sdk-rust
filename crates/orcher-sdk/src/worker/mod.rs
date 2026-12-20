@@ -497,7 +497,11 @@ impl Worker {
             .with_step_ids([
                 orcher_sdk_core::StepIdScheme::Kernel,
                 orcher_sdk_core::StepIdScheme::RustV0,
-            ]);
+            ])
+            // In a release check's activation no closure the history does not
+            // record is run (`ClosureExecution`), so a worker with a release
+            // takes part in checks of it.
+            .with_verify_activations();
         if let Some(api_key) = &c.api_key {
             config = config.with_api_key(api_key);
         }

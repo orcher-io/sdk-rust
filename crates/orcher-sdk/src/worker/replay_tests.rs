@@ -1403,6 +1403,49 @@ async fn a_continuation_the_runtime_cannot_take_is_refused_as_not_held() {
     assert!(not_held(&answer), "{answer:?}");
 }
 
+/// A release check's activation of a held run replays it under the code
+/// being checked: the run's held code is neither dropped nor replaced, so the
+/// run goes on as it was, running the closures its history does not record.
+#[tokio::test]
+async fn a_verify_activation_leaves_a_held_run_as_it_was() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let ran = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&ran);
+    let handler: WorkflowHandlerFn = Arc::new(move |ctx: WorkflowContext, _input| {
+        let counted = Arc::clone(&counted);
+        Box::pin(async move {
+            let charged: String = ctx.execute_task_by_name("charge", 1).await?;
+            let picked: u32 = ctx
+                .execute("pick", move || async move {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Ok(7u32)
+                })
+                .await?;
+            output_of((charged, picked))
+        })
+    });
+    let runtime = runtime_holding(handler, 16).await;
+    let mut engine = FakeEngine::new();
+    let first = activate(&runtime, &engine).await;
+    engine.apply(&first.commands);
+    assert_eq!(runtime.held_runs(), 1);
+
+    let verify = RunActivation {
+        mode: orcher_proto::kernel::v1::ActivationMode::Verify as i32,
+        ..resolved(&engine.activation())
+    };
+    runtime.run_activation(verify).await;
+    assert_eq!(runtime.held_runs(), 1, "the held run is kept");
+
+    let (_, output) = run_to_completion(&runtime, &mut engine).await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        1,
+        "the held run ran its closure"
+    );
+    assert_eq!(output[1], 7);
+}
+
 /// The sequence of the last outcome an activation carries.
 fn last_of(activation: &RunActivation) -> u64 {
     activation
