@@ -15,7 +15,7 @@ use crate::workflow::{WorkflowCommand, WorkflowContext};
 use crate::TaskContext;
 
 use crate::worker::activation::{data, is_terminal, kernel_command, Produced, Refusal};
-use crate::worker::live_runs::{HeldRun, LiveRuns, Release, RunningCode};
+use crate::worker::live_runs::{HeldRun, LiveRuns, RunningCode};
 
 use orcher_proto::host::v1::{task_outcome, TaskAssignment, TaskOutcome};
 use orcher_proto::kernel::v1::{
@@ -161,12 +161,6 @@ impl ExecutionRuntime {
         self.task_handlers.write().await.insert(task_type, handler);
     }
 
-    /// Has `release` told of each run whose code is no longer held, so its
-    /// next activation is a full one.
-    pub(crate) fn on_run_released(&self, release: Release) {
-        self.live.on_release(release);
-    }
-
     /// Drops the code of every run held, as the worker stops.
     pub(crate) fn release_held_runs(&self) {
         self.live.clear();
@@ -203,6 +197,11 @@ impl ExecutionRuntime {
         // checked, which need not be the code running it: it neither takes
         // nor leaves the run's held code.
         let verify = activation.mode == orcher_proto::kernel::v1::ActivationMode::Verify as i32;
+        // sdk-core gave these runs' places to others: their next activations
+        // come whole.
+        self.live.release(&activation.release_runs);
+        // Whether sdk-core holds the run from here on, if its code waits.
+        let hold = activation.hold;
         let (ctx, input, asked, held) = if activation.continues {
             // Only a run held where the kernel says it stopped goes on: any
             // other is sent whole at once.
@@ -272,9 +271,11 @@ impl ExecutionRuntime {
         let (produced, reached, suspended) = self
             .run_handler(ctx.clone(), &mut running, &asked, continued.is_some())
             .await;
-        // Held on while its code waits on a step and the answer goes on with
-        // the run; a run that ended, failed, or could not be answered is not.
+        // Held on, as sdk-core says, while its code waits on a step and the
+        // answer goes on with the run; a run that ended, failed, or could not
+        // be answered is not.
         if self.live.enabled()
+            && hold
             && !verify
             && suspended
             && produced.failure.is_none()

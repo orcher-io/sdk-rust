@@ -256,10 +256,12 @@ pub struct WorkerConfig {
     ///
     /// A run held goes on from where its code waited when its next outcome
     /// comes, instead of running its code again from the start over its whole
-    /// history, so an activation costs the same however long the run. Beyond
-    /// the limit, the run activated least recently is dropped, and its next
-    /// activation runs its code from the start, as every activation does with
-    /// none held. A held run keeps its code's memory between activations.
+    /// history, so an activation costs the same however long the run.
+    /// sdk-core decides which runs are held: with more runs active than the
+    /// limit, the ones it holds stay held while they are active, and a held
+    /// run gives its place to another only once idle for a minute. A run not
+    /// held runs its code from the start, as every activation does with none
+    /// held. A held run keeps its code's memory between activations.
     pub max_live_runs: usize,
 }
 
@@ -517,6 +519,12 @@ impl Worker {
         if let Some(chain) = &c.codec_chain {
             config.connection = config.connection.with_payload_seal(chain.clone().into());
         }
+        // The worker holds a run only when the activation says to and drops
+        // the runs it is told to release (`live_runs`), so sdk-core decides
+        // which runs are held.
+        if c.max_live_runs > 0 {
+            config = config.with_kernel_held_live_runs();
+        }
         config
     }
 
@@ -596,11 +604,6 @@ impl Worker {
         if let Ok(mut held) = self.host.lock() {
             *held = Some(host.clone());
         }
-        // A run whose code is dropped over the limit is next sent whole.
-        let releasing = host.encoded();
-        self.runtime
-            .on_run_released(Arc::new(move |run_id: &str| releasing.release_run(run_id)));
-
         let workflows = tokio::spawn(run_workflows(
             host.encoded(),
             Arc::clone(&self.runtime),
