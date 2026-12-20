@@ -272,6 +272,24 @@ impl WorkerBuilder {
         self
     }
 
+    /// Stops claiming new work while the worker is over one of `limits`; see
+    /// [`WorkerConfig::pressure_limits`]. None is set by default.
+    ///
+    /// ```rust
+    /// use std::time::Duration;
+    /// use orcher_sdk::worker::{PressureLimits, WorkerBuilder};
+    ///
+    /// let builder = WorkerBuilder::new().pressure_limits(
+    ///     PressureLimits::new()
+    ///         .with_max_loop_delay(Duration::from_millis(200))
+    ///         .with_max_cpu(0.9),
+    /// );
+    /// ```
+    pub fn pressure_limits(mut self, limits: super::PressureLimits) -> Self {
+        self.config.pressure_limits = limits;
+        self
+    }
+
     /// Sets the organization to act for.
     ///
     /// Requests carry it in the `X-Organization-Id` header, which the server

@@ -41,6 +41,7 @@
 mod activation;
 mod builder;
 mod live_runs;
+mod pressure;
 pub mod runtime;
 
 #[cfg(test)]
@@ -60,6 +61,7 @@ pub mod registration;
 
 pub use builder::WorkerBuilder;
 pub use live_runs::MAX_LIVE_RUNS_ENV;
+pub use orcher_sdk_core::PressureLimits;
 pub use registry::Registry;
 pub use runtime::{ExecutionRuntime, RuntimeConfig, RuntimeStats};
 
@@ -263,6 +265,14 @@ pub struct WorkerConfig {
     /// held runs its code from the start, as every activation does with none
     /// held. A held run keeps its code's memory between activations.
     pub max_live_runs: usize,
+
+    /// The limits over which the worker stops claiming new work (default:
+    /// none): how late the async runtime runs a ready task and how many
+    /// tasks wait in its global queue, which the worker measures every second,
+    /// and the process's memory and share of the machine's CPU, which
+    /// sdk-core samples. Work in hand goes on, and claiming resumes once every
+    /// signal is back under 80% of its limit.
+    pub pressure_limits: PressureLimits,
 }
 
 impl Default for WorkerConfig {
@@ -291,6 +301,7 @@ impl Default for WorkerConfig {
                 .filter(|v| !v.trim().is_empty()),
             max_sessions: 10,
             max_live_runs: live_runs::max_live_runs_from_env(),
+            pressure_limits: PressureLimits::new(),
             tls: None,
         }
     }
@@ -334,6 +345,7 @@ impl std::fmt::Debug for WorkerConfig {
             )
             .field("version_id", &self.version_id)
             .field("max_live_runs", &self.max_live_runs)
+            .field("pressure_limits", &self.pressure_limits)
             .finish()
     }
 }
@@ -525,7 +537,9 @@ impl Worker {
         if c.max_live_runs > 0 {
             config = config.with_kernel_held_live_runs();
         }
-        config
+        // Over any of these the worker claims no new work; the runtime's
+        // delay and queue depth are what the worker reports (`pressure`).
+        config.with_pressure_limits(c.pressure_limits)
     }
 
     /// What the worker runs: the workflows and tasks in its runtime, and the
@@ -627,10 +641,24 @@ impl Worker {
             ))
         });
 
+        // The runtime's own signal, when sdk-core is to stop claiming work by
+        // it: the process's CPU and memory it samples itself.
+        let limits = &self.config.pressure_limits;
+        let reporting =
+            (limits.max_loop_delay.is_some() || limits.max_queue_depth.is_some()).then(|| {
+                tokio::spawn(pressure::report_pressure(
+                    host.clone(),
+                    pressure::REPORT_EVERY,
+                ))
+            });
+
         tracing::info!(identity = %self.config.identity, "Worker started");
         let _ = shutdown_rx.recv().await;
         tracing::info!("Shutdown signal received");
 
+        if let Some(reporting) = reporting {
+            reporting.abort();
+        }
         // Drains: the pulls end once the host has handed over what it had and
         // the work running has had its grace.
         host.shutdown().await;
