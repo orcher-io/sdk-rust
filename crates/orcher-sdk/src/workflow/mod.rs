@@ -61,6 +61,7 @@ mod options;
 mod rand;
 mod saga;
 pub mod session;
+mod task_call;
 mod time;
 mod traits;
 pub mod update;
@@ -77,6 +78,7 @@ pub use options::{
 pub use rand::WorkflowRand;
 pub use saga::{Saga, SagaStepBuilder};
 pub use session::{SessionContext, SessionInfo, SessionOptions, SessionState};
+pub use task_call::TaskCall;
 pub use time::WorkflowTime;
 pub use traits::Workflow;
 

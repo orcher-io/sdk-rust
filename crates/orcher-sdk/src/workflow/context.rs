@@ -4,7 +4,8 @@
 use crate::error::{Error, Result};
 use crate::task::IntoTaskName;
 use crate::workflow::command::*;
-use crate::workflow::executable::{ClosureExecution, Executable, TaskExecution};
+use crate::workflow::executable::{ClosureExecution, Executable};
+use crate::workflow::task_call::TaskCall;
 use crate::workflow::{
     ChildWorkflowHandle, ChildWorkflowOptions, RestartFreshOptions, TaskOptions, WorkflowExecution,
 };
@@ -782,60 +783,31 @@ impl WorkflowContext {
     ///     Ok(receipt)
     /// }
     /// ```
-    pub async fn execute_task<T, I, O>(&self, task: T, input: I) -> Result<O>
-    where
-        T: IntoTaskName,
-        I: Serialize + Send + Sync + 'static,
-        O: DeserializeOwned + Send + Sync + 'static,
-    {
-        let task_name = task.into_task_name();
-        let task_exec = TaskExecution::<I, O>::new(input);
-        task_exec.execute_in_context(self, task_name).await
-    }
-
-    /// Runs a registered task like [`execute_task`](Self::execute_task),
-    /// with this call's own options.
     ///
-    /// What `options` set overrides what the task declared on `#[task]`;
-    /// what they leave unset keeps it. A model call names the provider rate
-    /// limit it runs under, with the tokens it expects to use:
+    /// The call's own options, such as a provider rate limit, are set by
+    /// chaining methods on it before it is awaited; see [`TaskCall`].
     ///
     /// ```rust
-    /// use orcher_sdk::prelude::*;
-    /// use orcher_sdk::workflow::TaskOptions;
-    ///
-    /// #[task]
-    /// async fn ask_model(ctx: TaskContext, prompt: String) -> Result<String> {
-    ///     Ok(prompt)
-    /// }
-    ///
-    /// #[workflow]
-    /// async fn support(ctx: WorkflowContext, question: String) -> Result<String> {
-    ///     let expected = question.len() as u64 / 4 + 500;
-    ///     ctx.execute_task_with(
-    ///         ask_model,
-    ///         question,
-    ///         TaskOptions::default().with_rate_limit("openai", expected),
-    ///     )
-    ///     .await
-    /// }
+    /// # use orcher_sdk::prelude::*;
+    /// # #[task]
+    /// # async fn ask_model(_ctx: TaskContext, prompt: String) -> Result<String> { Ok(prompt) }
+    /// # #[workflow]
+    /// # async fn support(ctx: WorkflowContext, question: String) -> Result<String> {
+    /// let answer: String = ctx
+    ///     .execute_task(ask_model, question)
+    ///     .rate_limit("openai", 1_200)
+    ///     .priority(9)
+    ///     .await?;
+    /// # Ok(answer)
+    /// # }
     /// ```
-    pub async fn execute_task_with<T, I, O>(
-        &self,
-        task: T,
-        input: I,
-        options: TaskOptions,
-    ) -> Result<O>
+    pub fn execute_task<T, I, O>(&self, task: T, input: I) -> TaskCall<'_, I, O>
     where
         T: IntoTaskName,
         I: Serialize + Send + Sync + 'static,
         O: DeserializeOwned + Send + Sync + 'static,
     {
-        let task_name = task.into_task_name();
-        TaskExecution::<I, O>::new(input)
-            .with_options(options)
-            .execute_in_context(self, task_name)
-            .await
+        TaskCall::new(self, task.into_task_name(), input)
     }
 
     #[doc(hidden)]

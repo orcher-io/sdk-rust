@@ -1678,13 +1678,9 @@ mod tests {
         );
         let _: crate::Result<String> = crate::workflow::drive(
             &ctx,
-            ctx.execute_task_with(
-                "ask_model",
-                "hi",
-                crate::workflow::TaskOptions::default()
-                    .with_rate_limit("openai", 1_200)
-                    .with_priority(9),
-            ),
+            ctx.execute_task("ask_model", "hi")
+                .rate_limit("openai", 1_200)
+                .priority(9),
         )
         .await;
         let _: crate::Result<String> =
@@ -1704,6 +1700,41 @@ mod tests {
             )
             .collect();
         assert_eq!(sent, [(Some(("openai".into(), 1_200)), 9), (None, 3)]);
+    }
+
+    /// Task calls with their own options join like any futures: each is
+    /// scheduled with its own options, in the order they were made.
+    #[tokio::test]
+    async fn task_calls_with_options_join_like_any_futures() {
+        let ctx = WorkflowContext::new(
+            WorkflowExecution {
+                workflow_id: "chat-2".into(),
+                run_id: "run-1".into(),
+                workflow_type: "support".into(),
+                attempt: 1,
+                namespace: "contract".into(),
+                task_queue: "agents".into(),
+            },
+            false,
+            "1.0".into(),
+        );
+        let calls = ["a", "b"].map(|question| {
+            ctx.execute_task::<_, _, String>("ask_model", question)
+                .rate_limit(format!("key-{question}"), 10)
+        });
+        let _ = crate::workflow::drive(&ctx, futures::future::try_join_all(calls)).await;
+
+        let keys: Vec<String> = ctx
+            .take_commands()
+            .into_iter()
+            .map(
+                |issued| match kernel_command(issued, "agents", false).what {
+                    Some(command::What::RunTask(task)) => task.rate_limit.expect("a limit").key,
+                    other => panic!("{other:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(keys, ["key-a", "key-b"]);
     }
 
     /// A task's priority, declared on `#[task(priority = ..)]` or set on the
