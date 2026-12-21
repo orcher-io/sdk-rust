@@ -69,6 +69,10 @@ pub struct TaskOptions {
     /// Priority only orders waiting tasks, never the run's own history, so it
     /// may change between deploys.
     pub priority: Option<u32>,
+
+    /// The provider rate limit the task runs under; see
+    /// [`RateLimit`](crate::task::RateLimit). `None`, the default, is no limit.
+    pub rate_limit: Option<crate::task::RateLimit>,
 }
 
 impl TaskOptions {
@@ -105,6 +109,13 @@ impl TaskOptions {
     /// Sets the dispatch priority; higher starts first among waiting tasks.
     pub fn with_priority(mut self, priority: u32) -> Self {
         self.priority = Some(priority);
+        self
+    }
+
+    /// Runs the task under a provider rate limit: it starts only when `key`
+    /// has `cost` left. See [`RateLimit`](crate::task::RateLimit).
+    pub fn with_rate_limit(mut self, key: impl Into<String>, cost: u64) -> Self {
+        self.rate_limit = Some(crate::task::RateLimit::new(key, cost));
         self
     }
 }

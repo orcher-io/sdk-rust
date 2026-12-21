@@ -14,7 +14,7 @@ use crate::workflow::ReachedStep;
 use crate::workflow::{WorkflowCommand, WorkflowContext};
 use crate::TaskContext;
 
-use crate::worker::activation::{data, is_terminal, kernel_command, Produced, Refusal};
+use crate::worker::activation::{data, duration, is_terminal, kernel_command, Produced, Refusal};
 use crate::worker::live_runs::{HeldRun, LiveRuns, RunningCode};
 
 use orcher_proto::host::v1::{task_outcome, TaskAssignment, TaskOutcome};
@@ -515,20 +515,34 @@ impl ExecutionRuntime {
                 .map(|d| std::time::Duration::new(d.seconds.max(0) as u64, d.nanos.max(0) as u32)),
             host.clone(),
             token.clone(),
+        )
+        .with_rate_limit(
+            assignment
+                .rate_limit
+                .as_ref()
+                .filter(|limit| !limit.key.is_empty())
+                .map(|limit| crate::task::RateLimit::new(limit.key.clone(), limit.cost)),
         );
+        let rate_limit_use = ctx.rate_limit_use();
         let input = assignment
             .input
             .into_iter()
             .next()
             .map(|payload| payload.data)
             .unwrap_or_default();
-        let result = match self.run_task(ctx, &assignment.task_type, input).await {
+        let mut rate_limited_for = None;
+        let result = match self
+            .run_task(ctx, &assignment.task_type, input, &mut rate_limited_for)
+            .await
+        {
             Ok(output) => task_outcome::Result::Value(data(output)),
             Err(error) => task_outcome::Result::Failure(reported_failure(&error)),
         };
         TaskOutcome {
             token,
             result: Some(result),
+            rate_limit_used_cost: rate_limit_use.used(),
+            rate_limited_for: rate_limited_for.map(duration),
             ..Default::default()
         }
     }
@@ -542,6 +556,7 @@ impl ExecutionRuntime {
         ctx: TaskContext,
         task_type: &str,
         input: Vec<u8>,
+        rate_limited_for: &mut Option<std::time::Duration>,
     ) -> orcher_sdk_core::Result<Vec<u8>> {
         self.tasks_executed.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
@@ -576,6 +591,13 @@ impl ExecutionRuntime {
             }
             Err(e) => {
                 self.tasks_failed.fetch_add(1, Ordering::Relaxed);
+                if let crate::Error::Task(crate::error::TaskError::RateLimited {
+                    retry_after,
+                    ..
+                }) = &e
+                {
+                    *rate_limited_for = Some(*retry_after);
+                }
                 Err(task_failure(e))
             }
         }
@@ -676,6 +698,11 @@ fn task_failure(error: crate::Error) -> orcher_sdk_core::Error {
             .with_type(error_type)
             .with_non_retryable(non_retryable)
             .into(),
+        crate::Error::Task(crate::error::TaskError::RateLimited { message, .. }) => {
+            orcher_sdk_core::TaskFailure::new(message)
+                .with_type("RateLimited")
+                .into()
+        }
         other => orcher_sdk_core::Error::internal(other.to_string()),
     }
 }
@@ -821,6 +848,59 @@ mod tests {
             reported.task_failure().is_none(),
             "an unnamed error has no type"
         );
+    }
+
+    /// A task's handler reports what it used against its rate limit through
+    /// its context, and a provider's refusal as a `RateLimited` failure with
+    /// the wait the provider asked for.
+    #[tokio::test]
+    async fn a_tasks_rate_limit_use_and_refusal_reach_its_outcome() {
+        let runtime = ExecutionRuntime::new(RuntimeConfig::default());
+        let used: TaskHandlerFn = Arc::new(|ctx, _input| {
+            Box::pin(async move {
+                assert_eq!(ctx.rate_limit().map(|l| l.cost()), Some(1_200));
+                ctx.record_rate_limit_use(830);
+                Ok(Payload::new_data(b"{}".to_vec()))
+            })
+        });
+        let refused: TaskHandlerFn = Arc::new(|_ctx, _input| {
+            Box::pin(async move {
+                Err(TaskError::rate_limited(
+                    std::time::Duration::from_secs(20),
+                    "429 Too Many Requests",
+                )
+                .into())
+            })
+        });
+        runtime.register_task_handler("ask", used).await;
+        runtime.register_task_handler("refused", refused).await;
+        let context = || {
+            TaskContext::new("wf".into(), "run".into(), "ask_0".into(), 1, None)
+                .with_rate_limit(Some(crate::task::RateLimit::new("openai", 1_200)))
+        };
+
+        let ctx = context();
+        let rate_limit_use = ctx.rate_limit_use();
+        let mut rate_limited_for = None;
+        runtime
+            .run_task(ctx, "ask", Vec::new(), &mut rate_limited_for)
+            .await
+            .expect("the task succeeds");
+        assert_eq!(rate_limit_use.used(), 830);
+        assert_eq!(rate_limited_for, None);
+
+        let ctx = context();
+        let rate_limit_use = ctx.rate_limit_use();
+        let error = runtime
+            .run_task(ctx, "refused", Vec::new(), &mut rate_limited_for)
+            .await
+            .expect_err("the provider refused");
+        assert_eq!(rate_limited_for, Some(std::time::Duration::from_secs(20)));
+        assert_eq!(rate_limit_use.used(), 0, "nothing recorded");
+        let failure = reported_failure(&error);
+        assert_eq!(failure.error_type, "RateLimited");
+        assert!(!failure.non_retryable);
+        assert_eq!(failure.message, "429 Too Many Requests");
     }
 
     #[test]

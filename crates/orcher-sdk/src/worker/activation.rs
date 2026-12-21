@@ -745,6 +745,11 @@ pub(crate) fn kernel_command(
                     .map(|(name, value)| (name, data(value)))
                     .collect(),
                 priority: task.priority,
+                rate_limit: task.rate_limit.map(|limit| kernel::RateLimit {
+                    key: limit.key().to_string(),
+                    cost: limit.cost(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
         ),
@@ -902,7 +907,7 @@ fn workflow_retry_policy(policy: &crate::task::RetryPolicy) -> kernel::RetryPoli
     }
 }
 
-fn duration(d: Duration) -> prost_types::Duration {
+pub(crate) fn duration(d: Duration) -> prost_types::Duration {
     prost_types::Duration {
         seconds: d.as_secs() as i64,
         nanos: d.subsec_nanos() as i32,
@@ -1644,6 +1649,61 @@ mod tests {
         assert_eq!(policy_of(child(None)), None);
         assert_eq!(policy_of(restart(Some(policy))), Some(expected));
         assert_eq!(policy_of(restart(None)), None);
+    }
+
+    /// A task call's rate limit reaches the kernel's `RunTask`, and a call
+    /// without one goes out with none; a call's own priority overrides the
+    /// one its task declared.
+    #[tokio::test]
+    async fn a_task_calls_rate_limit_reaches_the_kernel() {
+        use crate::worker::registration::{register_task_limits, DeclaredTaskLimits};
+        register_task_limits(
+            "ask_model",
+            DeclaredTaskLimits {
+                priority: Some(3),
+                ..Default::default()
+            },
+        );
+        let ctx = WorkflowContext::new(
+            WorkflowExecution {
+                workflow_id: "chat-1".into(),
+                run_id: "run-1".into(),
+                workflow_type: "support".into(),
+                attempt: 1,
+                namespace: "contract".into(),
+                task_queue: "agents".into(),
+            },
+            false,
+            "1.0".into(),
+        );
+        let _: crate::Result<String> = crate::workflow::drive(
+            &ctx,
+            ctx.execute_task_with(
+                "ask_model",
+                "hi",
+                crate::workflow::TaskOptions::default()
+                    .with_rate_limit("openai", 1_200)
+                    .with_priority(9),
+            ),
+        )
+        .await;
+        let _: crate::Result<String> =
+            crate::workflow::drive(&ctx, ctx.execute_task("ask_model", "again")).await;
+
+        let sent: Vec<(Option<(String, u64)>, u32)> = ctx
+            .take_commands()
+            .into_iter()
+            .map(
+                |issued| match kernel_command(issued, "agents", false).what {
+                    Some(command::What::RunTask(task)) => (
+                        task.rate_limit.map(|limit| (limit.key, limit.cost)),
+                        task.priority,
+                    ),
+                    other => panic!("{other:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(sent, [(Some(("openai".into(), 1_200)), 9), (None, 3)]);
     }
 
     /// A task's priority, declared on `#[task(priority = ..)]` or set on the

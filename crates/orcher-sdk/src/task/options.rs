@@ -2,6 +2,54 @@
 
 use std::time::Duration;
 
+/// A provider rate limit a task runs under, such as a model provider's
+/// tokens per minute.
+///
+/// The engine starts the task only when the limit's `key` has `cost` left, as
+/// the namespace settings `rate_limit.<key>.requests_per_minute`,
+/// `.tokens_per_minute` and `.max_in_flight` allow. Every task naming the same
+/// key shares it, across workflows and workers. Once the task runs it can
+/// correct the cost with [`TaskContext::record_rate_limit_use`], and report
+/// the provider's own refusal with [`TaskError::rate_limited`].
+///
+/// [`TaskContext::record_rate_limit_use`]: crate::task::TaskContext::record_rate_limit_use
+/// [`TaskError::rate_limited`]: crate::error::TaskError::rate_limited
+///
+/// # Example
+///
+/// ```rust
+/// # use orcher_sdk::task::RateLimit;
+/// // A model call expected to use about 1,200 tokens.
+/// let limit = RateLimit::new("openai", 1_200);
+/// assert_eq!(limit.key(), "openai");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimit {
+    key: String,
+    cost: u64,
+}
+
+impl RateLimit {
+    /// A limit on `key`, the task expected to use `cost` of it: tokens for a
+    /// tokens-per-minute limit. 0 counts as 1.
+    pub fn new(key: impl Into<String>, cost: u64) -> Self {
+        Self {
+            key: key.into(),
+            cost,
+        }
+    }
+
+    /// The limit's key, as the namespace settings name it.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// What the task was expected to use.
+    pub fn cost(&self) -> u64 {
+        self.cost
+    }
+}
+
 /// Timeouts and retry settings for executing a task.
 ///
 /// # Example

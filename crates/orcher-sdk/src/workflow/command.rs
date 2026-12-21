@@ -90,6 +90,9 @@ pub struct ScheduleTaskCommand {
     /// Dispatch priority among the queue's waiting tasks; higher first, 0 the
     /// default.
     pub priority: u32,
+
+    /// The provider rate limit the task runs under, if any.
+    pub rate_limit: Option<crate::task::RateLimit>,
 }
 
 /// Retry policy sent with a scheduled task.
@@ -387,6 +390,7 @@ mod tests {
             retry_policy: None,
             headers: vec![],
             priority: 0,
+            rate_limit: None,
         });
         assert_eq!(task.command_type(), "ScheduleTask");
     }

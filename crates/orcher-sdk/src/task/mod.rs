@@ -37,7 +37,7 @@ mod retry;
 mod traits;
 
 pub use context::{TaskContext, TaskLogger};
-pub use options::{TaskExecutionOptions, TaskInfo};
+pub use options::{RateLimit, TaskExecutionOptions, TaskInfo};
 pub use reference::{IntoTaskName, TaskReference};
 pub use retry::{retry_with_policy, JitterStrategy, RetryPolicy};
 pub use traits::Task;

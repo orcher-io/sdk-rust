@@ -793,6 +793,51 @@ impl WorkflowContext {
         task_exec.execute_in_context(self, task_name).await
     }
 
+    /// Runs a registered task like [`execute_task`](Self::execute_task),
+    /// with this call's own options.
+    ///
+    /// What `options` set overrides what the task declared on `#[task]`;
+    /// what they leave unset keeps it. A model call names the provider rate
+    /// limit it runs under, with the tokens it expects to use:
+    ///
+    /// ```rust
+    /// use orcher_sdk::prelude::*;
+    /// use orcher_sdk::workflow::TaskOptions;
+    ///
+    /// #[task]
+    /// async fn ask_model(ctx: TaskContext, prompt: String) -> Result<String> {
+    ///     Ok(prompt)
+    /// }
+    ///
+    /// #[workflow]
+    /// async fn support(ctx: WorkflowContext, question: String) -> Result<String> {
+    ///     let expected = question.len() as u64 / 4 + 500;
+    ///     ctx.execute_task_with(
+    ///         ask_model,
+    ///         question,
+    ///         TaskOptions::default().with_rate_limit("openai", expected),
+    ///     )
+    ///     .await
+    /// }
+    /// ```
+    pub async fn execute_task_with<T, I, O>(
+        &self,
+        task: T,
+        input: I,
+        options: TaskOptions,
+    ) -> Result<O>
+    where
+        T: IntoTaskName,
+        I: Serialize + Send + Sync + 'static,
+        O: DeserializeOwned + Send + Sync + 'static,
+    {
+        let task_name = task.into_task_name();
+        TaskExecution::<I, O>::new(input)
+            .with_options(options)
+            .execute_in_context(self, task_name)
+            .await
+    }
+
     #[doc(hidden)]
     pub async fn execute_task_by_name<I, O>(&self, task_name: &'static str, input: I) -> Result<O>
     where
@@ -918,6 +963,7 @@ impl WorkflowContext {
                 .priority
                 .or_else(|| declared.and_then(|d| d.priority))
                 .unwrap_or(0),
+            rate_limit: options.rate_limit.clone(),
         });
 
         self.add_command(command);
@@ -1792,6 +1838,7 @@ impl WorkflowContext {
             retry_policy: None, // Session creation is not retried.
             headers: vec![],
             priority: 0,
+            rate_limit: None,
         };
 
         // 0 marks the step as a task.

@@ -90,6 +90,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -413,6 +414,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -592,6 +594,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -750,6 +753,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -876,6 +880,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -1059,6 +1064,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -1186,6 +1192,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -1315,6 +1322,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": null,
           "sequence": 0,
           "task_id": "task_0",
@@ -1474,6 +1482,8 @@
     "commands": [
       {
         "StartChildWorkflow": {
+          "fairness_key": "",
+          "fairness_weight": 0.0,
           "input": [
             {
               "data": [
@@ -1578,6 +1588,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -1653,6 +1664,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -1734,6 +1746,8 @@
     "commands": [
       {
         "StartChildWorkflow": {
+          "fairness_key": "",
+          "fairness_weight": 0.0,
           "input": [
             {
               "data": [
@@ -1842,6 +1856,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -1984,6 +1999,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -2100,6 +2116,8 @@
     "commands": [
       {
         "StartChildWorkflow": {
+          "fairness_key": "",
+          "fairness_weight": 0.0,
           "input": [
             {
               "data": [
@@ -2127,6 +2145,8 @@
       },
       {
         "StartChildWorkflow": {
+          "fairness_key": "",
+          "fairness_weight": 0.0,
           "input": [
             {
               "data": [
@@ -2168,6 +2188,8 @@
     "commands": [
       {
         "StartChildWorkflow": {
+          "fairness_key": "",
+          "fairness_weight": 0.0,
           "input": [
             {
               "data": [
@@ -2291,6 +2313,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
@@ -2488,6 +2511,7 @@
           ],
           "priority": 0,
           "queue_timeout": null,
+          "rate_limit": null,
           "retry_policy": {
             "backoff_coefficient": 2.0,
             "initial_interval": {
