@@ -524,6 +524,7 @@ impl ExecutionRuntime {
                 .map(|limit| crate::task::RateLimit::new(limit.key.clone(), limit.cost)),
         );
         let rate_limit_use = ctx.rate_limit_use();
+        let usage = ctx.usage();
         let input = assignment
             .input
             .into_iter()
@@ -538,11 +539,13 @@ impl ExecutionRuntime {
             Ok(output) => task_outcome::Result::Value(data(output)),
             Err(error) => task_outcome::Result::Failure(reported_failure(&error)),
         };
+        let usage = usage.lock().unwrap_or_else(|e| e.into_inner()).to_proto();
         TaskOutcome {
             token,
             result: Some(result),
             rate_limit_used_cost: rate_limit_use.used(),
             rate_limited_for: rate_limited_for.map(duration),
+            usage,
             ..Default::default()
         }
     }
@@ -901,6 +904,39 @@ mod tests {
         assert_eq!(failure.error_type, "RateLimited");
         assert!(!failure.non_retryable);
         assert_eq!(failure.message, "429 Too Many Requests");
+    }
+
+    /// An agent loop's model calls add up on the attempt's outcome, and a
+    /// failed attempt still reports what it used.
+    #[tokio::test]
+    async fn a_tasks_usage_adds_up_and_reaches_its_outcome_whatever_its_result() {
+        let runtime = ExecutionRuntime::new(RuntimeConfig::default());
+        let agent: TaskHandlerFn = Arc::new(|ctx, _input| {
+            Box::pin(async move {
+                ctx.record_usage(1_000, 120)
+                    .finish_reason("tool_calls")?
+                    .cost(0.0041, "USD")?;
+                ctx.record_usage(1_300, 250)
+                    .finish_reason("stop")?
+                    .cost(0.0059, "USD")?;
+                Err(TaskError::application("Unparsed", "the reply did not parse").into())
+            })
+        });
+        runtime.register_task_handler("agent", agent).await;
+        let ctx = TaskContext::new("wf".into(), "run".into(), "agent_0".into(), 1, None);
+        let usage = ctx.usage();
+        runtime
+            .run_task(ctx, "agent", Vec::new(), &mut None)
+            .await
+            .expect_err("the task fails");
+        let sent = usage
+            .lock()
+            .unwrap()
+            .to_proto()
+            .expect("usage was recorded");
+        assert_eq!((sent.input_tokens, sent.output_tokens), (2_300, 370));
+        assert_eq!(sent.finish_reason, "stop");
+        assert_eq!((sent.cost_micros, sent.currency.as_str()), (10_000, "USD"));
     }
 
     #[test]

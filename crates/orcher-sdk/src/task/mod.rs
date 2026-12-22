@@ -35,12 +35,15 @@ mod options;
 mod reference;
 mod retry;
 mod traits;
+mod usage;
 
 pub use context::{TaskContext, TaskLogger};
 pub use options::{RateLimit, TaskExecutionOptions, TaskInfo};
 pub use reference::{IntoTaskName, TaskReference};
 pub use retry::{retry_with_policy, JitterStrategy, RetryPolicy};
 pub use traits::Task;
+pub(crate) use usage::TaskUsage;
+pub use usage::UsageRecord;
 
 #[cfg(test)]
 mod tests {

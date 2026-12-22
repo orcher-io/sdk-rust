@@ -66,6 +66,10 @@ pub struct TaskContext {
     /// What the task reports against its rate limit, read back by the worker
     /// once the task ends.
     rate_limit_use: Arc<RateLimitUse>,
+
+    /// What the task used of a model, read back by the worker once the task
+    /// ends.
+    usage: Arc<std::sync::Mutex<crate::task::TaskUsage>>,
 }
 
 /// What a task reported against its rate limit.
@@ -159,6 +163,7 @@ impl TaskContext {
             host: None,
             rate_limit: None,
             rate_limit_use: Arc::default(),
+            usage: Arc::default(),
         }
     }
 
@@ -197,6 +202,7 @@ impl TaskContext {
             host: Some((host, token)),
             rate_limit: None,
             rate_limit_use: Arc::default(),
+            usage: Arc::default(),
         }
     }
 
@@ -222,6 +228,7 @@ impl TaskContext {
             host: None,
             rate_limit: None,
             rate_limit_use: Arc::default(),
+            usage: Arc::default(),
         }
     }
 
@@ -400,6 +407,31 @@ impl TaskContext {
         self.rate_limit_use
             .used
             .store(used, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Records what one model call used: the tokens sent and the tokens it
+    /// produced. Chain why it stopped and what it cost onto the record.
+    ///
+    /// Calls add up: a task that calls a model three times records three
+    /// times, and the engine stores the sum with the attempt's outcome,
+    /// whatever its result. See [`UsageRecord`](crate::task::UsageRecord).
+    pub fn record_usage(
+        &self,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) -> crate::task::UsageRecord<'_> {
+        {
+            let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+            usage.input_tokens = usage.input_tokens.saturating_add(input_tokens);
+            usage.output_tokens = usage.output_tokens.saturating_add(output_tokens);
+        }
+        crate::task::UsageRecord::new(&self.usage)
+    }
+
+    /// What the task used of a model, for the worker to read once the task
+    /// ends.
+    pub(crate) fn usage(&self) -> Arc<std::sync::Mutex<crate::task::TaskUsage>> {
+        Arc::clone(&self.usage)
     }
 
     /// Sets the rate limit the task runs under, as its assignment named it.

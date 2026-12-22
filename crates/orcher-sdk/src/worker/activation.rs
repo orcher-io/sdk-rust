@@ -742,7 +742,13 @@ pub(crate) fn kernel_command(
                 headers: task
                     .headers
                     .into_iter()
-                    .map(|(name, value)| (name, data(value)))
+                    .map(|(name, value)| {
+                        let mut payload = data(value);
+                        payload
+                            .metadata
+                            .insert("encoding".to_string(), b"json".to_vec());
+                        (name, payload)
+                    })
                     .collect(),
                 priority: task.priority,
                 rate_limit: task.rate_limit.map(|limit| kernel::RateLimit {
@@ -1700,6 +1706,67 @@ mod tests {
             )
             .collect();
         assert_eq!(sent, [(Some(("openai".into(), 1_200)), 9), (None, 3)]);
+    }
+
+    /// A task call's headers reach the kernel's `RunTask` as JSON, a later one
+    /// of the same name replacing an earlier one; a value that is not JSON
+    /// fails the call and schedules nothing.
+    #[tokio::test]
+    async fn a_task_calls_headers_reach_the_kernel_as_json() {
+        struct NotJson;
+        impl serde::Serialize for NotJson {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("not JSON"))
+            }
+        }
+        let ctx = WorkflowContext::new(
+            WorkflowExecution {
+                workflow_id: "chat-3".into(),
+                run_id: "run-1".into(),
+                workflow_type: "support".into(),
+                attempt: 1,
+                namespace: "contract".into(),
+                task_queue: "agents".into(),
+            },
+            false,
+            "1.0".into(),
+        );
+        let llm = serde_json::json!({"kind": "llm", "provider": "openai", "model": "gpt-4o"});
+        let _: crate::Result<String> = crate::workflow::drive(
+            &ctx,
+            ctx.execute_task("ask_model", "hi")
+                .header("orcher.llm", serde_json::json!({"kind": "draft"}))
+                .header("orcher.llm", &llm),
+        )
+        .await;
+        let refused: crate::Result<String> = crate::workflow::drive(
+            &ctx,
+            ctx.execute_task("ask_model", "again").header("x", NotJson),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(crate::Error::Serialization(_))),
+            "{refused:?}"
+        );
+
+        let sent: Vec<_> = ctx
+            .take_commands()
+            .into_iter()
+            .map(
+                |issued| match kernel_command(issued, "agents", false).what {
+                    Some(command::What::RunTask(task)) => task.headers,
+                    other => panic!("{other:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(sent.len(), 1, "the refused call schedules nothing");
+        let header = &sent[0]["orcher.llm"];
+        assert_eq!(sent[0].len(), 1);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&header.data).unwrap(),
+            llm
+        );
+        assert_eq!(header.metadata["encoding"], b"json");
     }
 
     /// Task calls with their own options join like any futures: each is
