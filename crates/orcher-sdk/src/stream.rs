@@ -41,7 +41,7 @@ pub(crate) enum Writer {
 /// # use orcher_sdk::prelude::*;
 /// async fn answer(ctx: TaskContext, prompt: String) -> Result<String> {
 ///     let mut answer = String::new();
-///     for token in ["Hel", "lo"] {
+///     for token in ["Good", " day"] {
 ///         ctx.stream("tokens").write(&token).await?;
 ///         answer.push_str(token);
 ///     }
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn a_write_is_one_json_chunk_from_its_writer() {
         let task = writer(None)
-            .append(&Writer::Task(b"tok".to_vec()), &"Hel")
+            .append(&Writer::Task(b"tok".to_vec()), &"Good")
             .unwrap();
         assert_eq!(
             task.writer,
@@ -385,7 +385,7 @@ mod tests {
         let chunk = &task.chunks[0];
         assert_eq!(chunk.stream, "tokens");
         let data = chunk.data.as_ref().unwrap();
-        assert_eq!(data.data, br#""Hel""#);
+        assert_eq!(data.data, br#""Good""#);
         assert_eq!(data.metadata["encoding"], b"json");
 
         let actor = writer(None)
@@ -486,12 +486,12 @@ mod tests {
     #[tokio::test]
     async fn a_run_stream_goes_on_into_the_run_that_continues_it() {
         let mut stream = reader();
-        stream.take(read(0, &["Hel", "lo"], true, "run-1", ""));
+        stream.take(read(0, &["Good", " day"], true, "run-1", ""));
         assert_eq!(
             values(&mut stream),
             [
-                ("run-1".into(), 0, "Hel".into()),
-                ("run-1".into(), 1, "lo".into())
+                ("run-1".into(), 0, "Good".into()),
+                ("run-1".into(), 1, " day".into())
             ]
         );
         assert_eq!(stream.next_offset(), 2);
