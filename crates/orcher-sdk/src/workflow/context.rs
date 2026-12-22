@@ -4,7 +4,8 @@
 use crate::error::{Error, Result};
 use crate::task::IntoTaskName;
 use crate::workflow::command::*;
-use crate::workflow::executable::{ClosureExecution, Executable, TaskExecution};
+use crate::workflow::executable::{ClosureExecution, Executable};
+use crate::workflow::task_call::TaskCall;
 use crate::workflow::{
     ChildWorkflowHandle, ChildWorkflowOptions, RestartFreshOptions, TaskOptions, WorkflowExecution,
 };
@@ -782,15 +783,31 @@ impl WorkflowContext {
     ///     Ok(receipt)
     /// }
     /// ```
-    pub async fn execute_task<T, I, O>(&self, task: T, input: I) -> Result<O>
+    ///
+    /// The call's own options, such as a provider rate limit, are set by
+    /// chaining methods on it before it is awaited; see [`TaskCall`].
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// # #[task]
+    /// # async fn ask_model(_ctx: TaskContext, prompt: String) -> Result<String> { Ok(prompt) }
+    /// # #[workflow]
+    /// # async fn support(ctx: WorkflowContext, question: String) -> Result<String> {
+    /// let answer: String = ctx
+    ///     .execute_task(ask_model, question)
+    ///     .rate_limit("openai", 1_200)
+    ///     .priority(9)
+    ///     .await?;
+    /// # Ok(answer)
+    /// # }
+    /// ```
+    pub fn execute_task<T, I, O>(&self, task: T, input: I) -> TaskCall<'_, I, O>
     where
         T: IntoTaskName,
         I: Serialize + Send + Sync + 'static,
         O: DeserializeOwned + Send + Sync + 'static,
     {
-        let task_name = task.into_task_name();
-        let task_exec = TaskExecution::<I, O>::new(input);
-        task_exec.execute_in_context(self, task_name).await
+        TaskCall::new(self, task.into_task_name(), input)
     }
 
     #[doc(hidden)]
@@ -918,6 +935,7 @@ impl WorkflowContext {
                 .priority
                 .or_else(|| declared.and_then(|d| d.priority))
                 .unwrap_or(0),
+            rate_limit: options.rate_limit.clone(),
         });
 
         self.add_command(command);
@@ -1792,6 +1810,7 @@ impl WorkflowContext {
             retry_policy: None, // Session creation is not retried.
             headers: vec![],
             priority: 0,
+            rate_limit: None,
         };
 
         // 0 marks the step as a task.

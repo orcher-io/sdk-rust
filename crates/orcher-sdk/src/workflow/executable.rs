@@ -89,6 +89,7 @@ pub trait Executable<O> {
 /// and returns the result once the engine journals it.
 pub struct TaskExecution<I, O> {
     input: I,
+    options: crate::workflow::TaskOptions,
     _output: PhantomData<O>,
 }
 
@@ -101,8 +102,17 @@ where
     pub fn new(input: I) -> Self {
         Self {
             input,
+            options: crate::workflow::TaskOptions::default(),
             _output: PhantomData,
         }
+    }
+
+    /// Runs this call with `options`. What they set overrides what the task
+    /// declared on `#[task]`; what they leave unset keeps it. Their `task_id`
+    /// is not used: the kernel names every step from its place in the code.
+    pub fn with_options(mut self, options: crate::workflow::TaskOptions) -> Self {
+        self.options = options;
+        self
     }
 }
 
@@ -230,13 +240,16 @@ where
         };
         // Use the retry policy declared on the task (#[task(retry = N)] or
         // retry_policy(...)); tasks without one get the default below.
-        let retry_policy = crate::worker::registration::task_retry_policy(step_name)
-            .map(|p| TaskRetryPolicy {
-                max_attempts: p.max_attempts,
-                initial_interval: p.initial_interval,
-                max_interval: p.max_interval,
-                backoff_coefficient: p.backoff_coefficient,
-                non_retryable_errors: p.non_retryable_errors,
+        let options = self.options;
+        let retry_policy = Option::<TaskRetryPolicy>::from(&options)
+            .or_else(|| {
+                crate::worker::registration::task_retry_policy(step_name).map(|p| TaskRetryPolicy {
+                    max_attempts: p.max_attempts,
+                    initial_interval: p.initial_interval,
+                    max_interval: p.max_interval,
+                    backoff_coefficient: p.backoff_coefficient,
+                    non_retryable_errors: p.non_retryable_errors,
+                })
             })
             .unwrap_or(TaskRetryPolicy {
                 max_attempts: 3,
@@ -252,20 +265,32 @@ where
             task_type: step_name.to_string(),
             task_queue,
             input: input_bytes,
-            // Limits declared on `#[task(timeout = .., heartbeat_timeout = ..)]`.
-            // Without a declared timeout the task gets 300 seconds.
-            timeout: declared
-                .and_then(|d| d.timeout_secs)
-                .map(Duration::from_secs)
+            // This call's options, else the limits declared on
+            // `#[task(timeout = .., heartbeat_timeout = ..)]`. Without either
+            // the task gets 300 seconds.
+            timeout: options
+                .timeout
+                .or_else(|| {
+                    declared
+                        .and_then(|d| d.timeout_secs)
+                        .map(Duration::from_secs)
+                })
                 .unwrap_or(Duration::from_secs(300)),
-            heartbeat_timeout: declared
-                .and_then(|d| d.heartbeat_timeout_secs)
-                .map(Duration::from_secs),
-            queue_timeout: None,
+            heartbeat_timeout: options.heartbeat_timeout.or_else(|| {
+                declared
+                    .and_then(|d| d.heartbeat_timeout_secs)
+                    .map(Duration::from_secs)
+            }),
+            queue_timeout: options.queue_timeout,
             retry_policy: Some(retry_policy),
             headers: vec![],
-            // Declared on `#[task(priority = ..)]`; 0 without one.
-            priority: declared.and_then(|d| d.priority).unwrap_or(0),
+            // This call's, else declared on `#[task(priority = ..)]`; 0
+            // without either.
+            priority: options
+                .priority
+                .or_else(|| declared.and_then(|d| d.priority))
+                .unwrap_or(0),
+            rate_limit: options.rate_limit,
         };
 
         // Mark the step as a task so its result is not recorded as a closure.

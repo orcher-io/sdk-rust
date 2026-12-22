@@ -640,6 +640,17 @@ pub enum TaskError {
         /// whatever its policy allows.
         non_retryable: bool,
     },
+
+    /// The provider refused the task's call over its rate limit and asked for
+    /// a wait. Build one with [`TaskError::rate_limited`].
+    #[error("Rate limited by the provider, retry after {retry_after:?}: {message}")]
+    #[non_exhaustive]
+    RateLimited {
+        /// How long the provider asked to wait, from its `Retry-After`.
+        retry_after: std::time::Duration,
+        /// What the provider said.
+        message: String,
+    },
 }
 
 /// Errors that can occur during client operations.
@@ -1067,6 +1078,7 @@ impl Error {
             Error::Task(TaskError::Timeout { .. }) => true,
             Error::Task(TaskError::HeartbeatTimeout { .. }) => true,
             Error::Task(TaskError::Application { non_retryable, .. }) => !non_retryable,
+            Error::Task(TaskError::RateLimited { .. }) => true,
 
             // I/O errors are generally retryable
             Error::Io(_) => true,
@@ -1181,6 +1193,7 @@ impl Error {
                 TaskError::InvalidInput(_) => ErrorCode::TaskInvalidInput,
                 TaskError::InvalidConfiguration(_) => ErrorCode::InvalidConfiguration,
                 TaskError::Application { .. } => ErrorCode::TaskFailed,
+                TaskError::RateLimited { .. } => ErrorCode::TaskFailed,
             },
             Error::Client(c) => match c {
                 ClientError::ConnectionFailed { .. } => ErrorCode::ConnectionFailed,
@@ -1481,6 +1494,27 @@ impl TaskError {
             error_type: error_type.into(),
             message: message.into(),
             non_retryable: true,
+        }
+    }
+
+    /// The provider refused the call over its rate limit and asked to wait
+    /// `retry_after`, as its `Retry-After` header says.
+    ///
+    /// A task running under a [`RateLimit`](crate::task::RateLimit) that
+    /// returns it has its limit's key paused for that long, for every task
+    /// sharing the key, and runs again after the wait. That attempt does not
+    /// count against its retry policy. A task with no rate limit is retried
+    /// as its policy says, like any other failure.
+    ///
+    /// ```rust
+    /// # use orcher_sdk::error::TaskError;
+    /// # use std::time::Duration;
+    /// let refused = TaskError::rate_limited(Duration::from_secs(20), "429 Too Many Requests");
+    /// ```
+    pub fn rate_limited(retry_after: std::time::Duration, message: impl Into<String>) -> Self {
+        Self::RateLimited {
+            retry_after,
+            message: message.into(),
         }
     }
 }

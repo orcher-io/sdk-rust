@@ -59,6 +59,27 @@ pub struct TaskContext {
     /// The worker host running the task, and the task's token: `heartbeat`
     /// reports through it.
     host: Option<(orcher_sdk_core::EncodedHost, Vec<u8>)>,
+
+    /// The provider rate limit the task runs under, as its workflow asked.
+    rate_limit: Option<crate::task::RateLimit>,
+
+    /// What the task reports against its rate limit, read back by the worker
+    /// once the task ends.
+    rate_limit_use: Arc<RateLimitUse>,
+}
+
+/// What a task reported against its rate limit.
+#[derive(Debug, Default)]
+pub(crate) struct RateLimitUse {
+    /// What the attempt actually used; 0 when not recorded.
+    used: std::sync::atomic::AtomicU64,
+}
+
+impl RateLimitUse {
+    /// What the attempt actually used; 0 when not recorded.
+    pub(crate) fn used(&self) -> u64 {
+        self.used.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// A heartbeat sent through `heartbeat_tx`.
@@ -136,6 +157,8 @@ impl TaskContext {
             heartbeat_tx: None,
             cancellation_token: Arc::new(tokio_util::sync::CancellationToken::new()),
             host: None,
+            rate_limit: None,
+            rate_limit_use: Arc::default(),
         }
     }
 
@@ -172,6 +195,8 @@ impl TaskContext {
             heartbeat_tx: None,
             cancellation_token: Arc::new(cancellation_token),
             host: Some((host, token)),
+            rate_limit: None,
+            rate_limit_use: Arc::default(),
         }
     }
 
@@ -195,6 +220,8 @@ impl TaskContext {
             heartbeat_tx: Some(heartbeat_tx),
             cancellation_token,
             host: None,
+            rate_limit: None,
+            rate_limit_use: Arc::default(),
         }
     }
 
@@ -342,6 +369,49 @@ impl TaskContext {
     /// Get the heartbeat timeout, if configured.
     pub fn heartbeat_timeout(&self) -> Option<Duration> {
         self.heartbeat_timeout
+    }
+
+    /// The provider rate limit this task runs under, as its workflow asked
+    /// with [`TaskOptions::with_rate_limit`]; `None` without one.
+    ///
+    /// [`TaskOptions::with_rate_limit`]: crate::workflow::TaskOptions::with_rate_limit
+    pub fn rate_limit(&self) -> Option<&crate::task::RateLimit> {
+        self.rate_limit.as_ref()
+    }
+
+    /// Records what this attempt actually used against its rate limit, such
+    /// as the tokens a model call reported, whatever its result.
+    ///
+    /// The engine charged the limit's key the cost the workflow expected when
+    /// the task started, and corrects it to this once the task ends. The last
+    /// call wins; without one the expected cost stands. Does nothing for a
+    /// task with no rate limit.
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// async fn ask(ctx: TaskContext, prompt: String) -> Result<String> {
+    ///     let (answer, tokens) = call_model(&prompt).await?;
+    ///     ctx.record_rate_limit_use(tokens);
+    ///     Ok(answer)
+    /// }
+    /// # async fn call_model(_: &str) -> Result<(String, u64)> { Ok((String::new(), 0)) }
+    /// ```
+    pub fn record_rate_limit_use(&self, used: u64) {
+        self.rate_limit_use
+            .used
+            .store(used, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sets the rate limit the task runs under, as its assignment named it.
+    pub(crate) fn with_rate_limit(mut self, rate_limit: Option<crate::task::RateLimit>) -> Self {
+        self.rate_limit = rate_limit;
+        self
+    }
+
+    /// What the task reports against its rate limit, for the worker to read
+    /// once the task ends.
+    pub(crate) fn rate_limit_use(&self) -> Arc<RateLimitUse> {
+        Arc::clone(&self.rate_limit_use)
     }
 
     /// Check if this is a retry attempt.
