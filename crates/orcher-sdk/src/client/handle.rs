@@ -59,6 +59,35 @@ impl WorkflowHandle {
     // Status
     // ============================================================================
 
+    /// Reads a stream the run's tasks write, live, from offset 0.
+    ///
+    /// The reader waits for each chunk as it is written and ends once the
+    /// run has ended and every chunk is read, going on into the run that
+    /// continues it unless [`this_run_only`](crate::stream::StreamReader::this_run_only).
+    /// Without a run ID it reads the latest run.
+    ///
+    /// ```rust,no_run
+    /// # use orcher_sdk::prelude::*;
+    /// # async fn show(handle: WorkflowHandle) -> Result<()> {
+    /// let mut tokens = handle.stream("tokens");
+    /// while let Some(chunk) = tokens.next().await? {
+    ///     print!("{}", chunk.value::<String>()?);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn stream(&self, name: impl Into<String>) -> crate::stream::StreamReader {
+        crate::stream::StreamReader::new(
+            crate::stream::Source::Run {
+                client: Box::new(self.get_client()),
+                workflow_id: self.workflow_id.clone(),
+                run_id: self.run_id.clone(),
+                follow_runs: true,
+            },
+            name,
+        )
+    }
+
     /// Returns the current status without waiting for completion.
     ///
     /// Use [`WorkflowHandle::describe`] for full metadata.

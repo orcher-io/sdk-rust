@@ -409,6 +409,20 @@ impl TaskContext {
             .store(used, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// A stream of the task's workflow run, to write to as the task goes,
+    /// such as a model's tokens. Clients read it with
+    /// [`WorkflowHandle::stream`](crate::client::WorkflowHandle::stream),
+    /// live, while the run goes on. See [`StreamWriter`](crate::stream::StreamWriter).
+    pub fn stream(&self, name: impl Into<String>) -> crate::stream::StreamWriter {
+        crate::stream::StreamWriter::new(
+            name.into(),
+            self.host
+                .as_ref()
+                .map(|(host, token)| (host.clone(), crate::stream::Writer::Task(token.clone()))),
+            Some(Arc::clone(&self.cancellation_token)),
+        )
+    }
+
     /// Records what one model call used: the tokens sent and the tokens it
     /// produced. Chain why it stopped and what it cost onto the record.
     ///
