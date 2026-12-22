@@ -97,6 +97,10 @@ pub struct ActorContext {
 
     /// Set when the operation was invoked from a workflow.
     workflow_execution_id: Option<String>,
+
+    /// The worker host running the operation, and its id: `stream` writes
+    /// through it.
+    host: Option<(orcher_sdk_core::EncodedHost, String)>,
 }
 
 impl ActorContext {
@@ -111,7 +115,30 @@ impl ActorContext {
             state_client,
             execution_id,
             workflow_execution_id: None,
+            host: None,
         }
+    }
+
+    /// A stream of this actor instance, to write to as the operation goes,
+    /// such as a model's tokens for a conversation. Clients read it with
+    /// [`ActorInvocationClient::stream`](crate::actor::ActorInvocationClient::stream):
+    /// the whole instance's, across operations, or one operation's. Only an
+    /// exclusive operation writes streams. See
+    /// [`StreamWriter`](crate::stream::StreamWriter).
+    pub fn stream(&self, name: impl Into<String>) -> crate::stream::StreamWriter {
+        crate::stream::StreamWriter::new(
+            name.into(),
+            self.host.as_ref().map(|(host, operation_id)| {
+                (
+                    host.clone(),
+                    crate::stream::Writer::Actor {
+                        operation_id: operation_id.clone(),
+                        execution_id: self.execution_id.clone(),
+                    },
+                )
+            }),
+            None,
+        )
     }
 
     /// Returns the actor type name.
@@ -338,6 +365,7 @@ pub struct ActorContextBuilder {
     state_client: Arc<ActorStateClient>,
     execution_id: Option<String>,
     workflow_execution_id: Option<String>,
+    host: Option<(orcher_sdk_core::EncodedHost, String)>,
 }
 
 impl ActorContextBuilder {
@@ -348,7 +376,20 @@ impl ActorContextBuilder {
             state_client,
             execution_id: None,
             workflow_execution_id: None,
+            host: None,
         }
+    }
+
+    /// Sets the worker host running the operation, and the operation's id,
+    /// for its streams.
+    #[cfg_attr(not(feature = "auto-register"), allow(dead_code))]
+    pub(crate) fn host(
+        mut self,
+        host: orcher_sdk_core::EncodedHost,
+        operation_id: impl Into<String>,
+    ) -> Self {
+        self.host = Some((host, operation_id.into()));
+        self
     }
 
     /// Sets the execution ID. If unset, a random UUIDv4 is generated at build time.
@@ -374,6 +415,7 @@ impl ActorContextBuilder {
         if let Some(workflow_execution_id) = self.workflow_execution_id {
             ctx = ctx.with_workflow_execution_id(workflow_execution_id);
         }
+        ctx.host = self.host;
 
         ctx
     }

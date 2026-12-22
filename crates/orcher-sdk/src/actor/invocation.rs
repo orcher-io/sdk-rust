@@ -34,6 +34,40 @@ impl ActorInvocationClient {
         }
     }
 
+    /// Reads a stream this actor instance's operations write, live, from
+    /// offset 0: across every operation, so it never ends and a chat UI can
+    /// follow a conversation turn after turn. Use
+    /// [`operation_stream`](Self::operation_stream) for one operation's.
+    pub fn stream(&self, name: impl Into<String>) -> crate::stream::StreamReader {
+        self.reader(name, None)
+    }
+
+    /// Reads the chunks one operation writes to a stream of this actor
+    /// instance, live; the reader ends once that operation has finished.
+    pub fn operation_stream(
+        &self,
+        name: impl Into<String>,
+        operation_id: impl Into<String>,
+    ) -> crate::stream::StreamReader {
+        self.reader(name, Some(operation_id.into()))
+    }
+
+    fn reader(
+        &self,
+        name: impl Into<String>,
+        operation_id: Option<String>,
+    ) -> crate::stream::StreamReader {
+        crate::stream::StreamReader::new(
+            crate::stream::Source::Actor {
+                client: Arc::clone(&self.core),
+                actor_name: self.actor_name.clone(),
+                key: self.key.clone(),
+                operation_id,
+            },
+            name,
+        )
+    }
+
     /// Invokes `operation` and waits for its result.
     ///
     /// # Errors

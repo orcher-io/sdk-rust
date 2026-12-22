@@ -928,6 +928,7 @@ async fn run_actor_operation(
         state,
     )
     .execution_id(&operation.execution_id)
+    .host(host.encoded(), &operation.operation_id)
     .build();
     let payload = operation
         .payload

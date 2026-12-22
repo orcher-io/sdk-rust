@@ -46,6 +46,8 @@ pub struct TaskCall<'a, I, O> {
     task_name: &'static str,
     /// The input and options, until the call is first polled.
     pending: Option<(I, TaskOptions)>,
+    /// An option that could not be set, returned when the call is awaited.
+    refused: Option<crate::error::Error>,
     running: Option<Pin<Box<dyn Future<Output = Result<O>> + Send + 'a>>>,
     _output: PhantomData<fn() -> O>,
 }
@@ -63,6 +65,7 @@ where
             ctx,
             task_name,
             pending: Some((input, TaskOptions::default())),
+            refused: None,
             running: None,
             _output: PhantomData,
         }
@@ -80,6 +83,44 @@ where
     pub fn rate_limit(self, key: impl Into<String>, cost: u64) -> Self {
         let limit = crate::task::RateLimit::new(key, cost);
         self.with(|options| options.rate_limit = Some(limit))
+    }
+
+    /// Sends a header with the task: `value` JSON-encoded under `name`. The
+    /// task reads it, and the engine records it with the step. Setting the
+    /// same name again replaces the value.
+    ///
+    /// A value that does not serialize fails the call when it is awaited,
+    /// before the task is scheduled.
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// # #[task]
+    /// # async fn ask_model(_ctx: TaskContext, prompt: String) -> Result<String> { Ok(prompt) }
+    /// #[workflow]
+    /// async fn support(ctx: WorkflowContext, question: String) -> Result<String> {
+    ///     ctx.execute_task(ask_model, question)
+    ///         .header(
+    ///             "orcher.llm",
+    ///             serde_json::json!({"kind": "llm", "provider": "openai", "model": "gpt-4o"}),
+    ///         )
+    ///         .await
+    /// }
+    /// ```
+    pub fn header(mut self, name: impl Into<String>, value: impl Serialize) -> Self {
+        let name = name.into();
+        match serde_json::to_vec(&value) {
+            Ok(encoded) => self.with(|options| {
+                options.headers.retain(|(set, _)| *set != name);
+                options.headers.push((name, encoded));
+            }),
+            Err(error) => {
+                self.refused
+                    .get_or_insert(crate::error::Error::Serialization(format!(
+                        "header {name:?} is not JSON: {error}"
+                    )));
+                self
+            }
+        }
     }
 
     /// Sets the dispatch priority; higher starts first among waiting tasks.
@@ -124,6 +165,10 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
+        if let Some(refused) = this.refused.take() {
+            this.pending = None;
+            return Poll::Ready(Err(refused));
+        }
         if let Some((input, options)) = this.pending.take() {
             let (ctx, task_name) = (this.ctx, this.task_name);
             this.running = Some(Box::pin(

@@ -283,7 +283,7 @@ where
             }),
             queue_timeout: options.queue_timeout,
             retry_policy: Some(retry_policy),
-            headers: vec![],
+            headers: options.headers,
             // This call's, else declared on `#[task(priority = ..)]`; 0
             // without either.
             priority: options

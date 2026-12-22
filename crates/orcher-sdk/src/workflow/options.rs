@@ -73,6 +73,10 @@ pub struct TaskOptions {
     /// The provider rate limit the task runs under; see
     /// [`RateLimit`](crate::task::RateLimit). `None`, the default, is no limit.
     pub rate_limit: Option<crate::task::RateLimit>,
+
+    /// Headers sent with the task: each name with its value, JSON-encoded.
+    /// Set them with [`TaskCall::header`](crate::workflow::TaskCall::header).
+    pub headers: Vec<(String, Vec<u8>)>,
 }
 
 impl TaskOptions {
