@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.18.6](https://github.com/orcher-io/sdk-rust/compare/v0.18.5...v0.18.6) (2026-12-23)
+
+
+### Features
+
+* run a task call under a provider rate limit ([#158](https://github.com/orcher-io/sdk-rust/issues/158)) ([2bc7657](https://github.com/orcher-io/sdk-rust/commit/2bc765752d258c0ad479950d6ae90a982cb93582))
+* write and read streams ([#161](https://github.com/orcher-io/sdk-rust/issues/161)) ([0281362](https://github.com/orcher-io/sdk-rust/commit/028136241fef94aa34e398921e80436a6ee7c699))
+
 ## [0.18.5](https://github.com/orcher-io/sdk-rust/compare/v0.18.4...v0.18.5) (2026-12-20)
 
 
