@@ -292,11 +292,12 @@ impl WorkerBuilder {
 
     /// Sets how the worker receives its work.
     ///
-    /// [`Transport::Poll`], the default, long-polls the engine for workflow
-    /// activations, tasks and actor operations. [`Transport::Stream`] opens
-    /// one stream per worker process on which the engine pushes work, no more
-    /// than the worker has room for, and on which the worker reports results
-    /// and heartbeats; a cancelled task hears of it at once. The worker polls
+    /// [`Transport::Poll`](super::Transport::Poll), the default, long-polls
+    /// the engine for workflow activations, tasks and actor operations.
+    /// [`Transport::Stream`](super::Transport::Stream) opens one stream per
+    /// worker process on which the engine pushes work, no more than the
+    /// worker has room for, and on which the worker reports results and
+    /// heartbeats; a cancelled task hears of it at once. The worker polls
     /// instead when the engine does not serve streams, and polling stays
     /// supported either way.
     ///
