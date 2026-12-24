@@ -62,6 +62,12 @@ Then, from the repository root:
 `~/.cache/orcher-verify`), the first time it runs; it needs cargo. Set
 `ORCHER_VERIFY` to an orcher-verify binary to use that one instead.
 
+The workers poll for their work by default. Set
+`ORCHER_CONTRACT_TRANSPORT=stream` (or pass `--transport stream`) to run them
+on the worker session's stream instead, against an engine that serves it
+(`ORCHER_WORKER_SESSIONS_ENABLED=true`); the wire-metrics check then expects
+the session opened and no polls. The engine's CI runs the suite on both.
+
 ## Adding a scenario
 
 1. Add it to sdk-core's `verify/scenarios.json`, with orcher-verify's

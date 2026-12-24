@@ -62,6 +62,7 @@ pub mod registration;
 pub use builder::WorkerBuilder;
 pub use live_runs::MAX_LIVE_RUNS_ENV;
 pub use orcher_sdk_core::PressureLimits;
+pub use orcher_sdk_core::Transport;
 pub use registry::Registry;
 pub use runtime::{ExecutionRuntime, RuntimeConfig, RuntimeStats};
 
@@ -273,6 +274,12 @@ pub struct WorkerConfig {
     /// sdk-core samples. Work in hand goes on, and claiming resumes once every
     /// signal is back under 80% of its limit.
     pub pressure_limits: PressureLimits,
+
+    /// How the worker receives its work (default: [`Transport::Poll`]):
+    /// long-polling the engine, or one stream per worker process on which the
+    /// engine pushes work, which falls back to polling when the engine does
+    /// not serve it.
+    pub transport: Transport,
 }
 
 impl Default for WorkerConfig {
@@ -302,6 +309,7 @@ impl Default for WorkerConfig {
             max_sessions: 10,
             max_live_runs: live_runs::max_live_runs_from_env(),
             pressure_limits: PressureLimits::new(),
+            transport: Transport::default(),
             tls: None,
         }
     }
@@ -346,6 +354,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("version_id", &self.version_id)
             .field("max_live_runs", &self.max_live_runs)
             .field("pressure_limits", &self.pressure_limits)
+            .field("transport", &self.transport)
             .finish()
     }
 }
@@ -539,7 +548,9 @@ impl Worker {
         }
         // Over any of these the worker claims no new work; the runtime's
         // delay and queue depth are what the worker reports (`pressure`).
-        config.with_pressure_limits(c.pressure_limits)
+        config
+            .with_pressure_limits(c.pressure_limits)
+            .with_transport(c.transport)
     }
 
     /// What the worker runs: the workflows and tasks in its runtime, and the

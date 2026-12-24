@@ -72,6 +72,35 @@ struct Args {
     /// that authenticates callers. Unset, they send none.
     #[arg(long, env = "ORCHER_API_KEY")]
     api_key: Option<String>,
+
+    /// How the harness's workers receive their work: `poll`, or `stream` for
+    /// the worker session, which needs an engine that serves it
+    /// (`ORCHER_WORKER_SESSIONS_ENABLED`). CI runs the suite on each.
+    #[arg(long, env = "ORCHER_CONTRACT_TRANSPORT", value_enum, default_value_t = TransportArg::Poll)]
+    transport: TransportArg,
+}
+
+/// The transports the harness can run on.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum TransportArg {
+    Poll,
+    Stream,
+}
+
+impl TransportArg {
+    fn transport(self) -> orcher_sdk::worker::Transport {
+        match self {
+            Self::Poll => orcher_sdk::worker::Transport::Poll,
+            Self::Stream => orcher_sdk::worker::Transport::Stream,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Poll => "poll",
+            Self::Stream => "stream",
+        }
+    }
 }
 
 impl Args {
@@ -90,7 +119,8 @@ impl Args {
         let builder = Worker::builder()
             .server_url(&self.server_url)
             .task_queue(task_queue)
-            .namespace(&self.namespace);
+            .namespace(&self.namespace)
+            .transport(self.transport.transport());
         match &self.api_key {
             Some(key) => builder.api_key(key.clone()),
             None => builder,
@@ -202,7 +232,11 @@ async fn main() -> Result<()> {
         serde_json::from_str(&raw).context("parsing the harness scenarios")?
     };
 
-    println!("ORCHER contract — Rust worker | server {}", args.server_url);
+    println!(
+        "ORCHER contract — Rust worker | server {} | transport {}",
+        args.server_url,
+        args.transport.name()
+    );
 
     // Start the worker in the background. The catalog registers itself through
     // the macros' auto-registration.
@@ -262,7 +296,7 @@ async fn main() -> Result<()> {
     }
 
     // The worker measured its own calls to the engine and the work it ran.
-    match wire_metrics_check(&worker) {
+    match wire_metrics_check(&worker, args.transport) {
         Ok(()) => println!("  PASS  wire metrics"),
         Err(why) => {
             println!("  FAIL  wire metrics: {why}");
@@ -445,6 +479,8 @@ fn spawn_worker(args: &Args, task_queue: &str, doomed: bool) -> Result<std::proc
             &args.namespace,
             "--task-queue",
             task_queue,
+            "--transport",
+            args.transport.name(),
         ])
         .stdin(std::process::Stdio::null())
         .spawn()
@@ -533,13 +569,45 @@ fn json_matches(expected: &Value, actual: &Value) -> bool {
     }
 }
 
-/// What the suite's worker should have measured once the scenarios ran: polls
-/// and completions on the wire, and the activations and tasks it handled.
-fn wire_metrics_check(worker: &Worker) -> std::result::Result<(), String> {
+/// The worker session's stream, as wire metrics name it.
+const SESSION_OPEN: &str = "/orcher.v1.WorkerSession/Open";
+
+/// The calls a polling worker gets its work with.
+const POLLS: [&str; 4] = [
+    "/orcher.v1.ExecutionService/PollWorkflowExecution",
+    "/orcher.v1.ExecutionService/PollWorkflowExecutions",
+    "/orcher.v1.ExecutionService/PollTaskExecution",
+    "/orcher.v1.ExecutionService/PollTaskExecutions",
+];
+
+/// What the suite's worker should have measured once the scenarios ran: on
+/// polls, polls and completions on the wire; on the stream, the session and no
+/// polls; and either way the activations and tasks it handled.
+fn wire_metrics_check(worker: &Worker, transport: TransportArg) -> std::result::Result<(), String> {
     let wire = worker
         .wire_metrics()
         .ok_or("no measurements: the worker never started")?;
     let calls = |method: &str| wire.methods.get(method).map_or(0, |stats| stats.calls);
+    if transport == TransportArg::Stream {
+        // On the stream the work is pushed and the results go back on it, so
+        // the session was opened and nothing was polled: a poll would mean the
+        // worker fell back to polling, and the suite ran on the wrong path.
+        if calls(SESSION_OPEN) == 0 {
+            return Err(format!("no calls of {SESSION_OPEN}"));
+        }
+        for method in POLLS {
+            if calls(method) > 0 {
+                return Err(format!(
+                    "{method} called {} times: the worker fell back to polling",
+                    calls(method)
+                ));
+            }
+        }
+        if wire.work.activations == 0 || wire.work.tasks == 0 {
+            return Err(format!("no work counted: {:?}", wire.work));
+        }
+        return Ok(());
+    }
     // An engine that hands out several items per poll is polled with the
     // batch calls; an older one, one item at a time.
     for (one, several) in [
