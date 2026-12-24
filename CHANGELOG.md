@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.7](https://github.com/orcher-io/sdk-rust/compare/v0.18.6...v0.18.7) (2026-12-24)
+
+
+### Features
+
+* **deps:** move to orcher-sdk-core 0.28 ([#166](https://github.com/orcher-io/sdk-rust/issues/166)) ([00d4564](https://github.com/orcher-io/sdk-rust/commit/00d45646f1fa7b6b0bf0ccb714be70455a29e768))
+
 ## [0.18.6](https://github.com/orcher-io/sdk-rust/compare/v0.18.5...v0.18.6) (2026-12-23)
 
 
