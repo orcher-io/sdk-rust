@@ -179,6 +179,11 @@ impl Client {
     /// connection, so none can go out without the credentials the others
     /// carry.
     fn from_config(config: ClientConfig) -> Result<Self> {
+        if config.reject_unencrypted && config.codec_chain.is_none() {
+            return Err(Error::Configuration(
+                "reject_unencrypted needs encryption or a codec chain".to_string(),
+            ));
+        }
         let connection = Connection::lazy(connect_options(&config)).map_err(|e| {
             Error::Client(crate::error::ClientError::ConnectionFailed {
                 url: config.server_url.clone(),
@@ -253,6 +258,25 @@ impl Client {
     /// call keep the chain they had.
     pub fn with_codec_chain(mut self, chain: Arc<crate::payload::codec::CodecChain>) -> Self {
         self.config.codec_chain = Some(chain);
+        self.rebuilt()
+    }
+
+    /// With encryption or a codec chain set, refuses every payload it receives that the codec chain did not
+    /// produce (an empty one excepted), rather than reading it as it is.
+    ///
+    /// Without it, a payload that is not encrypted is read as it is, which
+    /// keeps runs started before encryption was turned on readable, but also
+    /// lets whoever can write to the engine's storage replace an encrypted
+    /// value with a plain one unnoticed. Turn it on once every run and every
+    /// client and worker that writes payloads encrypts with the same chain.
+    /// Under it, a payload without every layer of the chain is refused, so
+    /// with a chain that only compresses, an uncompressed payload is too.
+    ///
+    /// It takes effect with [`Client::with_encryption`] or
+    /// [`Client::with_codec_chain`], called before or after it, and applies
+    /// from the next call on, on a new connection.
+    pub fn reject_unencrypted(mut self) -> Self {
+        self.config.reject_unencrypted = true;
         self.rebuilt()
     }
 
@@ -798,7 +822,12 @@ fn connect_options(config: &ClientConfig) -> ConnectOptions {
         options = options.with_tls(crate::tls::to_core(tls));
     }
     if let Some(ref chain) = config.codec_chain {
-        options = options.with_payload_seal(chain.clone().into());
+        let seal = orcher_sdk_core::payload::PayloadSeal::from(chain.clone());
+        options = options.with_payload_seal(if config.reject_unencrypted {
+            seal.sealed_only()
+        } else {
+            seal
+        });
     }
     options
 }
@@ -837,6 +866,34 @@ mod tests {
         );
     }
 
+    fn seal_of(config: &ClientConfig) -> Option<orcher_sdk_core::payload::PayloadSeal> {
+        connect_options(config).payload_seal
+    }
+
+    #[test]
+    fn rejecting_unencrypted_payloads_refuses_what_the_chain_did_not_seal() {
+        let chain = Arc::new(
+            crate::payload::codec::CodecChain::new()
+                .with_codec(crate::payload::codec::EncryptionPayloadCodec::new(&[7; 32])),
+        );
+        let config = ClientConfig::new("http://localhost:50051").with_codec_chain(chain);
+        assert!(!seal_of(&config).expect("sealed").is_sealed_only());
+        let config = config.reject_unencrypted();
+        assert!(seal_of(&config).expect("sealed").is_sealed_only());
+    }
+
+    #[test]
+    fn rejecting_unencrypted_payloads_without_a_chain_is_refused() {
+        let config = ClientConfig::new("http://localhost:50051").reject_unencrypted();
+        let Err(refused) = Client::from_config(config) else {
+            panic!("a client rejecting unencrypted payloads was made without a chain");
+        };
+        assert!(
+            refused.to_string().contains("reject_unencrypted"),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn test_client_debug() {
         let config = ClientConfig::default();
@@ -855,6 +912,7 @@ mod tests {
             use_payload_format: true,
             data_converter: None,
             codec_chain: None,
+            reject_unencrypted: false,
             api_key: None,
             organization_id: None,
             tls: None,

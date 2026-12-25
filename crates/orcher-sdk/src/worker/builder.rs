@@ -453,6 +453,25 @@ impl WorkerBuilder {
         self
     }
 
+    /// With encryption or a codec chain set, this worker refuses every payload it receives that the codec chain did not
+    /// produce (an empty one excepted), rather than reading it as it is.
+    ///
+    /// Without it, a payload that is not encrypted is read as it is, which
+    /// keeps runs started before encryption was turned on readable, but also
+    /// lets whoever can write to the engine's storage replace an encrypted
+    /// value with a plain one unnoticed. Turn it on once every run and every
+    /// client and worker that writes payloads encrypts with the same chain.
+    /// Under it, a payload without every layer of the chain is refused, so
+    /// with a chain that only compresses, an uncompressed payload is too.
+    ///
+    /// A refused payload fails the workflow step or task it belongs to,
+    /// as one that cannot be decrypted does. [`build`](Self::build) fails
+    /// if neither encryption nor a codec chain is set.
+    pub fn reject_unencrypted(mut self) -> Self {
+        self.config.reject_unencrypted = true;
+        self
+    }
+
     /// Builds the [`Worker`].
     ///
     /// When actor handlers are registered, they are registered with the server
@@ -492,6 +511,14 @@ impl WorkerBuilder {
             return Err(Error::Worker(
                 crate::error::WorkerError::InvalidConfiguration(
                     "task_queue cannot be empty".to_string(),
+                ),
+            ));
+        }
+
+        if self.config.reject_unencrypted && self.config.codec_chain.is_none() {
+            return Err(Error::Worker(
+                crate::error::WorkerError::InvalidConfiguration(
+                    "reject_unencrypted needs encryption or a codec chain".to_string(),
                 ),
             ));
         }

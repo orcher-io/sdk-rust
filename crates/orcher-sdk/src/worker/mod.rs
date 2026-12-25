@@ -227,6 +227,10 @@ pub struct WorkerConfig {
     /// worker's workflows.
     pub codec_chain: Option<Arc<crate::payload::codec::CodecChain>>,
 
+    /// Whether payloads the codec chain did not produce are refused. See
+    /// [`WorkerBuilder::reject_unencrypted`](crate::WorkerBuilder::reject_unencrypted).
+    pub reject_unencrypted: bool,
+
     /// The code release this worker is running (optional).
     ///
     /// Sent on every poll and at registration; the server binds an execution to
@@ -301,6 +305,7 @@ impl Default for WorkerConfig {
             organization_id: None,
             api_key: None,
             codec_chain: None,
+            reject_unencrypted: false,
             // The release is normally set by the deployment, so read it from
             // the environment rather than requiring a builder call.
             version_id: std::env::var("ORCHER_VERSION_ID")
@@ -351,6 +356,7 @@ impl std::fmt::Debug for WorkerConfig {
                     .as_ref()
                     .map(|c| format!("<CodecChain len={}>", c.len())),
             )
+            .field("reject_unencrypted", &self.reject_unencrypted)
             .field("version_id", &self.version_id)
             .field("max_live_runs", &self.max_live_runs)
             .field("pressure_limits", &self.pressure_limits)
@@ -538,7 +544,14 @@ impl Worker {
             config = config.with_tls(tls);
         }
         if let Some(chain) = &c.codec_chain {
-            config.connection = config.connection.with_payload_seal(chain.clone().into());
+            let seal = orcher_sdk_core::payload::PayloadSeal::from(chain.clone());
+            config.connection = config
+                .connection
+                .with_payload_seal(if c.reject_unencrypted {
+                    seal.sealed_only()
+                } else {
+                    seal
+                });
         }
         // The worker holds a run only when the activation says to and drops
         // the runs it is told to release (`live_runs`), so sdk-core decides
@@ -994,5 +1007,52 @@ mod tests {
         assert_eq!(config.task_poller_count, 4);
         assert_eq!(config.actor_poller_count, 4);
         assert_eq!(config.max_concurrent_actor_operations, 100);
+        assert!(!config.reject_unencrypted);
+    }
+
+    #[tokio::test]
+    async fn a_worker_rejecting_unencrypted_payloads_refuses_what_the_chain_did_not_seal() {
+        let worker = Worker::builder()
+            .task_queue("sealed")
+            .with_encryption(&[7; 32])
+            .reject_unencrypted()
+            .build()
+            .await
+            .expect("built");
+        let seal = worker
+            .host_config()
+            .connection
+            .payload_seal
+            .expect("sealed");
+        assert!(seal.is_sealed_only());
+
+        let worker = Worker::builder()
+            .task_queue("sealed")
+            .with_encryption(&[7; 32])
+            .build()
+            .await
+            .expect("built");
+        let seal = worker
+            .host_config()
+            .connection
+            .payload_seal
+            .expect("sealed");
+        assert!(!seal.is_sealed_only());
+    }
+
+    #[tokio::test]
+    async fn a_worker_rejecting_unencrypted_payloads_without_a_chain_is_refused() {
+        let Err(refused) = Worker::builder()
+            .task_queue("sealed")
+            .reject_unencrypted()
+            .build()
+            .await
+        else {
+            panic!("a worker rejecting unencrypted payloads was built without a chain");
+        };
+        assert!(
+            refused.to_string().contains("reject_unencrypted"),
+            "{refused}"
+        );
     }
 }

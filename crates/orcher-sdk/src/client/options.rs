@@ -40,6 +40,10 @@ pub struct ClientConfig {
     /// dashboard. Workers must be given the same chain.
     pub codec_chain: Option<Arc<crate::payload::codec::CodecChain>>,
 
+    /// Whether payloads the codec chain did not produce are refused (default:
+    /// false). See [`ClientConfig::reject_unencrypted`].
+    pub reject_unencrypted: bool,
+
     /// API key that authenticates with the server (default: None).
     ///
     /// When set, every gRPC request carries an `authorization: Bearer <key>` header.
@@ -133,8 +137,9 @@ impl Default for ClientConfig {
             timeout: Duration::from_secs(30),
             identity: format!("orcher-client-{}", uuid::Uuid::new_v4()),
             use_payload_format: true,
-            data_converter: None,  // JSON payload converter
-            codec_chain: None,     // no compression or encryption
+            data_converter: None, // JSON payload converter
+            codec_chain: None,    // no compression or encryption
+            reject_unencrypted: false,
             api_key: None,         // unauthenticated
             organization_id: None, // scoped by the key, if at all
             tls: None,             // plain TCP
@@ -193,6 +198,23 @@ impl ClientConfig {
     /// Set the codec chain for compression/encryption.
     pub fn with_codec_chain(mut self, codec_chain: Arc<crate::payload::codec::CodecChain>) -> Self {
         self.codec_chain = Some(codec_chain);
+        self
+    }
+
+    /// With a codec chain set, refuses every payload it receives that the codec chain did not
+    /// produce (an empty one excepted), rather than reading it as it is.
+    ///
+    /// Without it, a payload that is not encrypted is read as it is, which
+    /// keeps runs started before encryption was turned on readable, but also
+    /// lets whoever can write to the engine's storage replace an encrypted
+    /// value with a plain one unnoticed. Turn it on once every run and every
+    /// client and worker that writes payloads encrypts with the same chain.
+    /// Under it, a payload without every layer of the chain is refused, so
+    /// with a chain that only compresses, an uncompressed payload is too.
+    ///
+    /// Connecting fails if no codec chain is set.
+    pub fn reject_unencrypted(mut self) -> Self {
+        self.reject_unencrypted = true;
         self
     }
 
@@ -310,6 +332,7 @@ impl std::fmt::Debug for ClientConfig {
                     "None"
                 },
             )
+            .field("reject_unencrypted", &self.reject_unencrypted)
             .field(
                 "api_key",
                 &if self.api_key.is_some() {
