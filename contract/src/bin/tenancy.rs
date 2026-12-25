@@ -94,11 +94,15 @@ fn status_of(err: &orcher_sdk::Error) -> Option<u16> {
 /// Refused as though the workflow did not exist. Forbidden would confirm the id
 /// is real, which turns a guess into an enumeration.
 fn is_not_found(err: &orcher_sdk::Error) -> bool {
-    status_of(err) == Some(404) || err.code() == orcher_sdk::ErrorCode::WorkflowNotFound
+    status_of(err) == Some(404)
+        || matches!(
+            err.code(),
+            orcher_sdk::ErrorCode::WorkflowNotFound | orcher_sdk::ErrorCode::NotFound
+        )
 }
 
 fn is_permission_denied(err: &orcher_sdk::Error) -> bool {
-    status_of(err) == Some(403)
+    status_of(err) == Some(403) || err.code() == orcher_sdk::ErrorCode::PermissionDenied
 }
 
 /// Each check prints its own line, so a failure names the boundary that broke.
@@ -117,7 +121,12 @@ macro_rules! check {
 async fn ensure_namespace(client: &Client, name: &str) -> anyhow::Result<()> {
     match client.create_namespace(name, 7).await {
         Ok(_) => Ok(()),
-        Err(e) if e.to_string().contains("already exists") => Ok(()),
+        Err(e)
+            if e.code() == orcher_sdk::ErrorCode::AlreadyExists
+                || e.to_string().contains("already exists") =>
+        {
+            Ok(())
+        }
         Err(e) => Err(e).with_context(|| format!("creating namespace '{name}'")),
     }
 }
