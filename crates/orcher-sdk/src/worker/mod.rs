@@ -231,6 +231,12 @@ pub struct WorkerConfig {
     /// [`WorkerBuilder::reject_unencrypted`](crate::WorkerBuilder::reject_unencrypted).
     pub reject_unencrypted: bool,
 
+    /// Encryption of every payload. See [`WorkerBuilder::encryption`](crate::WorkerBuilder::encryption).
+    pub encryption: Option<crate::Encryption>,
+
+    /// Compression of every payload. See [`WorkerBuilder::compression`](crate::WorkerBuilder::compression).
+    pub compression: Option<crate::Compression>,
+
     /// The code release this worker is running (optional).
     ///
     /// Sent on every poll and at registration; the server binds an execution to
@@ -306,6 +312,8 @@ impl Default for WorkerConfig {
             api_key: None,
             codec_chain: None,
             reject_unencrypted: false,
+            encryption: None,
+            compression: None,
             // The release is normally set by the deployment, so read it from
             // the environment rather than requiring a builder call.
             version_id: std::env::var("ORCHER_VERSION_ID")
@@ -1014,7 +1022,7 @@ mod tests {
     async fn a_worker_rejecting_unencrypted_payloads_refuses_what_the_chain_did_not_seal() {
         let worker = Worker::builder()
             .task_queue("sealed")
-            .with_encryption(&[7; 32])
+            .encryption(crate::Encryption::new([7; 32]))
             .reject_unencrypted()
             .build()
             .await
@@ -1028,7 +1036,7 @@ mod tests {
 
         let worker = Worker::builder()
             .task_queue("sealed")
-            .with_encryption(&[7; 32])
+            .encryption(crate::Encryption::new([7; 32]))
             .build()
             .await
             .expect("built");

@@ -32,7 +32,7 @@ use tokio::sync::RwLock;
 /// # }
 /// ```
 pub struct WorkerBuilder {
-    config: WorkerConfig,
+    pub(crate) config: WorkerConfig,
     registry: Registry,
     interceptor_chain: InterceptorChain,
 }
@@ -414,6 +414,33 @@ impl WorkerBuilder {
     }
 
     /// Encrypts every payload this worker sends with AES-256-GCM and
+    /// decrypts every payload it receives, with the key the clients use
+    /// ([`ClientConfig::encryption`](crate::client::ClientConfig::encryption)).
+    /// A payload that cannot be decrypted fails the workflow step or task it
+    /// belongs to. Replaces a chain set with [`WorkerBuilder::with_codec_chain`].
+    pub fn encryption(mut self, encryption: crate::Encryption) -> Self {
+        self.config.encryption = Some(encryption);
+        self.config.codec_chain = crate::encryption::codec_chain(
+            self.config.encryption.as_ref(),
+            self.config.compression,
+        );
+        self
+    }
+
+    /// Compresses every payload this worker sends and decompresses every
+    /// payload it receives, as the clients do. With encryption too, payloads
+    /// are compressed first. Replaces a chain set with
+    /// [`WorkerBuilder::with_codec_chain`].
+    pub fn compression(mut self, compression: crate::Compression) -> Self {
+        self.config.compression = Some(compression);
+        self.config.codec_chain = crate::encryption::codec_chain(
+            self.config.encryption.as_ref(),
+            self.config.compression,
+        );
+        self
+    }
+
+    /// Encrypts every payload this worker sends with AES-256-GCM and
     /// decrypts every payload it receives: workflow and task inputs and
     /// results, event payloads, query and update arguments and answers,
     /// recorded step values, heartbeat details, actor operations and state.
@@ -428,6 +455,7 @@ impl WorkerBuilder {
     /// Replaces any codec chain already configured.
     ///
     /// [`Client::with_encryption`]: crate::client::Client::with_encryption
+    #[deprecated(since = "0.19.0", note = "use `.encryption(Encryption::new(key))`")]
     pub fn with_encryption(self, key: &[u8; 32]) -> Self {
         use crate::payload::codec::{CodecChain, EncryptionPayloadCodec};
         self.with_codec_chain(Arc::new(
@@ -439,6 +467,7 @@ impl WorkerBuilder {
     /// decompresses every payload it receives.
     ///
     /// Replaces any codec chain already configured.
+    #[deprecated(since = "0.19.0", note = "use `.compression(Compression::Gzip)`")]
     pub fn with_gzip_compression(self) -> Self {
         use crate::payload::codec::{CodecChain, GzipPayloadCodec};
         self.with_codec_chain(Arc::new(

@@ -106,7 +106,7 @@ let receipt: String = handle.result().await?;
 > [!TIP]
 > Workflow code is replayed from its history every time it resumes, so it must
 > be deterministic. Do I/O and anything else that touches the outside world in
-> tasks, and use `ctx.time()`, `ctx.rand()` and `ctx.sleep()` in workflows.
+> tasks, and use `ctx.time()`, `ctx.random()` and `ctx.sleep()` in workflows.
 
 Complete programs to run against a local engine are in
 [`examples/`](examples/README.md).
@@ -272,13 +272,13 @@ pass a reference.
 
 <br />
 
-`ctx.time()` reads the time the engine recorded, and `ctx.rand()` is seeded from
+`ctx.time()` reads the time the engine recorded, and `ctx.random()` is seeded from
 the run, so both give the same answer every time the workflow is replayed:
 
 ```rust
 #[workflow(name = "invoice")]
 async fn invoice(ctx: WorkflowContext, customer: String) -> Result<String> {
-    let number = ctx.rand().uuid();
+    let number = ctx.random().uuid();
     let issued_at = ctx.time().now();
     Ok(format!("invoice {number} for {customer}, issued at {issued_at}"))
 }

@@ -44,6 +44,14 @@ pub struct ClientConfig {
     /// false). See [`ClientConfig::reject_unencrypted`].
     pub reject_unencrypted: bool,
 
+    /// Encryption of every payload (default: None). See
+    /// [`ClientConfig::encryption`].
+    pub encryption: Option<crate::Encryption>,
+
+    /// Compression of every payload (default: None). See
+    /// [`ClientConfig::compression`].
+    pub compression: Option<crate::Compression>,
+
     /// API key that authenticates with the server (default: None).
     ///
     /// When set, every gRPC request carries an `authorization: Bearer <key>` header.
@@ -140,6 +148,8 @@ impl Default for ClientConfig {
             data_converter: None, // JSON payload converter
             codec_chain: None,    // no compression or encryption
             reject_unencrypted: false,
+            encryption: None,
+            compression: None,
             api_key: None,         // unauthenticated
             organization_id: None, // scoped by the key, if at all
             tls: None,             // plain TCP
@@ -198,6 +208,26 @@ impl ClientConfig {
     /// Set the codec chain for compression/encryption.
     pub fn with_codec_chain(mut self, codec_chain: Arc<crate::payload::codec::CodecChain>) -> Self {
         self.codec_chain = Some(codec_chain);
+        self
+    }
+
+    /// Encrypts every payload this client sends with AES-256-GCM and
+    /// decrypts every payload it receives. Workers must be given the same
+    /// key. Replaces a chain set with [`ClientConfig::with_codec_chain`].
+    pub fn encryption(mut self, encryption: crate::Encryption) -> Self {
+        self.encryption = Some(encryption);
+        self.codec_chain =
+            crate::encryption::codec_chain(self.encryption.as_ref(), self.compression);
+        self
+    }
+
+    /// Compresses every payload this client sends and decompresses every
+    /// payload it receives. With encryption too, payloads are compressed
+    /// first. Replaces a chain set with [`ClientConfig::with_codec_chain`].
+    pub fn compression(mut self, compression: crate::Compression) -> Self {
+        self.compression = Some(compression);
+        self.codec_chain =
+            crate::encryption::codec_chain(self.encryption.as_ref(), self.compression);
         self
     }
 

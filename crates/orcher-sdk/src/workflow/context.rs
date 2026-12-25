@@ -2071,23 +2071,29 @@ impl WorkflowContext {
     /// # use orcher_sdk::prelude::*;
     /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
     /// // Deterministic UUIDs.
-    /// let order_id = format!("ORD-{}", ctx.rand().uuid());
-    /// let confirmation = format!("CONF-{}", ctx.rand().uuid());
+    /// let order_id = format!("ORD-{}", ctx.random().uuid());
+    /// let confirmation = format!("CONF-{}", ctx.random().uuid());
     ///
     /// // A float in [0.0, 1.0).
-    /// let priority = ctx.rand().random();
+    /// let priority = ctx.random().random();
     ///
     /// // An integer in a range.
-    /// let discount = ctx.rand().random_range(5..=20);
+    /// let discount = ctx.random().random_range(5..=20);
     ///
     /// // One element of a slice.
-    /// let shipping = ctx.rand().choose(&["standard", "express", "overnight"]);
+    /// let shipping = ctx.random().choose(&["standard", "express", "overnight"]);
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// Never call `Uuid::new_v4()` or a thread RNG directly in workflow code: a replay
     /// would draw different values than the original run did.
+    pub fn random(&self) -> &WorkflowRand {
+        &self.rand
+    }
+
+    /// The same as [`WorkflowContext::random`], under its old name.
+    #[deprecated(since = "0.19.0", note = "use `ctx.random()`, the name every SDK uses")]
     pub fn rand(&self) -> &WorkflowRand {
         &self.rand
     }
@@ -2138,7 +2144,7 @@ impl WorkflowContext {
     /// durable entity) use this to keep their history from growing without bound, and to
     /// pick up new code periodically.
     ///
-    /// The new run has a new run id, an empty history, and fresh `ctx.rand()` and
+    /// The new run has a new run id, an empty history, and fresh `ctx.random()` and
     /// `ctx.time()`. It keeps the workflow type and task queue and gets empty input; no
     /// state carries over. To pass state, or to change the type or queue, use
     /// [`restart_fresh_with`](Self::restart_fresh_with).
