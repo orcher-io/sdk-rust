@@ -25,7 +25,7 @@ sdk-core, and say whether trying again could help in the same way.
 | A run that timed out: `WorkflowError::Panic` | `WorkflowError::TimedOut`, code `WORKFLOW_TIMEOUT` |
 | A failed run: `WorkflowError::Panic`, code `WORKFLOW_FAILED` | `WorkflowError::ExecutionFailed`, code `WORKFLOW_EXECUTION_FAILED` |
 | A call the engine refused: `ClientError::RequestFailed` or `ClientError::ServerError`, code `SERVER_ERROR`, always retryable | `ClientError::Failed { code, message, retryable }`, with codes such as `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `NOT_FOUND` and `UNAVAILABLE` |
-| An engine that can't be reached on start: `ClientError::RequestFailed` | `ClientError::ConnectionFailed`, code `CONNECTION_FAILED`, retryable |
+| An engine that can't be reached on start: `ClientError::RequestFailed` | `ClientError::Failed`, code `UNAVAILABLE`, retryable, as in Go and Java |
 | `ClientError::AuthenticationFailed` and `AuthorizationFailed`: codes `AUTHENTICATION_FAILED` and `AUTHORIZATION_FAILED` | The same variants, codes `UNAUTHENTICATED` and `PERMISSION_DENIED` |
 | `ClientError::Timeout`: code `REQUEST_TIMEOUT` | Code `TIMEOUT` |
 | Input that can't be serialized: `ClientError::RequestFailed`, retryable | `Error::Serialization`, not retryable |
