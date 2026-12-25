@@ -150,6 +150,9 @@ struct Args {
         default_value = "http://localhost:50051"
     )]
     server_url: String,
+    /// API key sent with every call, for an engine that authenticates.
+    #[arg(long, env = "ORCHER_API_KEY")]
+    api_key: Option<String>,
     #[arg(long, default_value = "default")]
     namespace: String,
     #[arg(long, default_value = "dispatch-stress")]
@@ -188,6 +191,31 @@ struct Args {
     allow_overlap: bool,
 }
 
+impl Args {
+    /// A client configuration for the engine, carrying the API key if set.
+    fn client_config(&self) -> ClientConfig {
+        let config = ClientConfig::new(self.server_url.clone())
+            .with_namespace(self.namespace.clone())
+            .with_timeout(Duration::from_secs(self.deadline_secs + 10));
+        match &self.api_key {
+            Some(key) => config.with_api_key(key.clone()),
+            None => config,
+        }
+    }
+
+    /// A worker builder for the engine, carrying the API key if set.
+    fn worker(&self) -> orcher_sdk::WorkerBuilder {
+        let builder = Worker::builder()
+            .server_url(&self.server_url)
+            .task_queue(&self.task_queue)
+            .namespace(&self.namespace);
+        match &self.api_key {
+            Some(key) => builder.api_key(key.clone()),
+            None => builder,
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -217,10 +245,8 @@ async fn main() -> anyhow::Result<()> {
     // Run the worker in the background; the catalog registers itself.
     let wa = args.clone();
     let worker = tokio::spawn(async move {
-        let worker = Worker::builder()
-            .server_url(&wa.server_url)
-            .task_queue(&wa.task_queue)
-            .namespace(&wa.namespace)
+        let worker = wa
+            .worker()
             .workflow_poller_count(wa.workflow_pollers)
             .task_poller_count(wa.task_pollers)
             .actor_poller_count(wa.actor_pollers)
@@ -230,13 +256,9 @@ async fn main() -> anyhow::Result<()> {
     });
     tokio::time::sleep(Duration::from_secs(2)).await;
 
-    let client = Client::with_config(
-        ClientConfig::new(args.server_url.clone())
-            .with_namespace(args.namespace.clone())
-            .with_timeout(Duration::from_secs(args.deadline_secs + 10)),
-    )
-    .await
-    .context("connecting client")?;
+    let client = Client::with_config(args.client_config())
+        .await
+        .context("connecting client")?;
 
     // Fire all workflows concurrently, each with a unique key, and await results.
     let started = Instant::now();
@@ -347,10 +369,8 @@ async fn run_actors(args: Args) -> anyhow::Result<()> {
 
     let wa = args.clone();
     let worker = tokio::spawn(async move {
-        let worker = Worker::builder()
-            .server_url(&wa.server_url)
-            .task_queue(&wa.task_queue)
-            .namespace(&wa.namespace)
+        let worker = wa
+            .worker()
             .actor_poller_count(wa.actor_pollers)
             .build()
             .await?;
@@ -358,13 +378,9 @@ async fn run_actors(args: Args) -> anyhow::Result<()> {
     });
     tokio::time::sleep(Duration::from_secs(2)).await;
 
-    let client = Client::with_config(
-        ClientConfig::new(args.server_url.clone())
-            .with_namespace(args.namespace.clone())
-            .with_timeout(Duration::from_secs(args.deadline_secs + 10)),
-    )
-    .await
-    .context("connecting client")?;
+    let client = Client::with_config(args.client_config())
+        .await
+        .context("connecting client")?;
 
     // Fire every invoke at once. One that fails is retried with the same
     // operation id until it succeeds or the deadline passes.
