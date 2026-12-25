@@ -298,7 +298,8 @@ pub async fn parent_retries_child(
             .with_initial_interval(Duration::from_secs(1)),
     );
     let out: ChildAttemptResult = ctx
-        .execute_child_workflow_with_options("fails_first_run", Empty::default(), options)
+        .execute_child_workflow("fails_first_run", Empty::default())
+        .options(options)
         .await?;
     Ok(RetriedChildResult {
         child_succeeded: true,
@@ -344,7 +345,8 @@ pub async fn parent_non_retryable_child(
         )
     };
     let marked: Result<ChildAttemptResult> = ctx
-        .execute_child_workflow_with_options("non_retryable_first_run", Empty::default(), options())
+        .execute_child_workflow("non_retryable_first_run", Empty::default())
+        .options(options())
         .await;
     let non_retryable_child_failed = match marked {
         Ok(_) => false,
@@ -352,7 +354,8 @@ pub async fn parent_non_retryable_child(
         Err(other) => return Err(other),
     };
     let plain: ChildAttemptResult = ctx
-        .execute_child_workflow_with_options("fails_first_run", Empty::default(), options())
+        .execute_child_workflow("fails_first_run", Empty::default())
+        .options(options())
         .await?;
     Ok(NonRetryableChildResult {
         non_retryable_child_failed,
@@ -1318,13 +1321,13 @@ pub async fn child_id_changes_on_replay(
     let n = record_activation(&input.key);
     let options = ChildWorkflowOptions::new().workflow_id(format!("{}-child-{n}", input.key));
     let child: serde_json::Value = ctx
-        .execute_child_workflow_with_options(
+        .execute_child_workflow(
             "counted_child",
             KeyedInput {
                 key: input.key.clone(),
             },
-            options,
         )
+        .options(options)
         .await?;
     Ok(serde_json::json!({ "child": child }))
 }

@@ -48,6 +48,7 @@
 //! }
 //! ```
 
+mod child_call;
 pub mod closure_commands;
 mod command;
 mod context;
@@ -66,6 +67,7 @@ mod time;
 mod traits;
 pub mod update;
 
+pub use child_call::{ChildWorkflowCall, ChildWorkflowStart};
 pub use context::{drive, WorkflowContext};
 pub(crate) use context::{Called, ReachedStep, StepFinished, StepKind};
 pub use executable::{ClosureExecution, Executable, TaskExecution};

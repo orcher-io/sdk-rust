@@ -169,7 +169,9 @@ mod tests {
         let worker = crate::WorkerBuilder::new()
             .encryption(Encryption::new(key).key_id("k1"))
             .compression(Compression::Gzip);
-        let written = PayloadSeal::from(client.codec_chain.unwrap()).seal(PLAIN).unwrap();
+        let written = PayloadSeal::from(client.codec_chain.unwrap())
+            .seal(PLAIN)
+            .unwrap();
         let reader = PayloadSeal::from(worker.config.codec_chain.clone().unwrap());
         assert_eq!(reader.open(&written).unwrap().as_deref(), Some(PLAIN));
     }

@@ -562,6 +562,7 @@ impl Client {
         &self,
         workflow_id: impl Into<String>,
     ) -> Result<WorkflowHandle> {
+        #[allow(deprecated)]
         self.get_workflow_handle_with_run_id(workflow_id, None)
             .await
     }
@@ -570,6 +571,10 @@ impl Client {
     ///
     /// No request is made; the workflow is checked on the first call through
     /// the handle. The handle uses the client's default namespace.
+    #[deprecated(
+        since = "0.19.0",
+        note = "use `get_workflow_handle(id).await?.for_run(run_id)`, as every SDK does"
+    )]
     pub async fn get_workflow_handle_with_run_id(
         &self,
         workflow_id: impl Into<String>,

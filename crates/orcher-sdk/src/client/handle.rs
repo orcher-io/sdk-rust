@@ -55,6 +55,22 @@ impl WorkflowHandle {
         self.run_id.as_deref()
     }
 
+    /// A handle on one run of this workflow, in place of the latest.
+    ///
+    /// ```rust,no_run
+    /// # async fn example(client: orcher_sdk::Client) -> orcher_sdk::Result<()> {
+    /// let first_run = client.get_workflow_handle("order-42").await?.for_run("run-1");
+    /// # let _ = first_run;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn for_run(&self, run_id: impl Into<String>) -> Self {
+        Self {
+            run_id: Some(run_id.into()),
+            ..self.clone()
+        }
+    }
+
     // ============================================================================
     // Status
     // ============================================================================

@@ -1520,7 +1520,8 @@ mod tests {
             false,
             "1.0".into(),
         );
-        ctx.start_child_workflow_with_options("ship", 7, child)
+        ctx.start_child_workflow("ship", 7)
+            .options(child)
             .await
             .unwrap();
         ctx.restart_fresh_with(8, Some(restart)).unwrap();
