@@ -384,11 +384,13 @@ impl Client {
     ///
     /// Returns [`ClientError::WorkflowAlreadyExists`] if the workflow ID is held
     /// by an open run and the reuse policy does not allow replacing it. Fails
-    /// with [`ClientError::RequestFailed`] if the input cannot be serialized or
-    /// encoded, or the server rejects the start.
+    /// with [`Error::Serialization`] if the input cannot be serialized, and
+    /// otherwise with sdk-core's code and retry hint, such as
+    /// [`ClientError::Failed`] for a start the engine refused.
     ///
     /// [`ClientError::WorkflowAlreadyExists`]: crate::error::ClientError::WorkflowAlreadyExists
-    /// [`ClientError::RequestFailed`]: crate::error::ClientError::RequestFailed
+    /// [`ClientError::Failed`]: crate::error::ClientError::Failed
+    /// [`Error::Serialization`]: crate::error::Error::Serialization
     pub async fn start_workflow_with_options<I>(
         &self,
         workflow_type: impl Into<String>,
@@ -422,10 +424,7 @@ impl Client {
 
         let input_data = if self.config.use_payload_format {
             let payload = self.data_converter.to_payload(&input).map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to serialize input to Payload: {}",
-                    e
-                )))
+                Error::Serialization(format!("Failed to serialize input to Payload: {e}"))
             })?;
 
             if self.config.codec_chain.is_some() && payload.is_json() {
@@ -435,20 +434,13 @@ impl Client {
                 payload.data
             } else {
                 serde_json::to_vec(&payload).map_err(|e| {
-                    Error::Client(crate::error::ClientError::RequestFailed(format!(
-                        "Failed to serialize Payload envelope: {}",
-                        e
-                    )))
+                    Error::Serialization(format!("Failed to serialize Payload envelope: {e}"))
                 })?
             }
         } else {
             // Plain JSON, without an envelope.
-            serde_json::to_vec(&input).map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to serialize input: {}",
-                    e
-                )))
-            })?
+            serde_json::to_vec(&input)
+                .map_err(|e| Error::Serialization(format!("Failed to serialize input: {e}")))?
         };
 
         // Every option (retry policy, timeouts, reuse policy) reaches the
@@ -459,17 +451,9 @@ impl Client {
         let handle = client
             .start_workflow_with_options(opts)
             .await
-            .map_err(|e| match e {
-                // Surface an id conflict as its own error, naming the open run,
-                // rather than folding it into a generic failure.
-                already @ orcher_sdk_core::error::Error::WorkflowAlreadyExists { .. } => {
-                    Error::from(already)
-                }
-                e => Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to start workflow: {}",
-                    e
-                ))),
-            })?;
+            // An id conflict stays its own error, naming the open run; every
+            // other failure keeps sdk-core's code and retry hint.
+            .map_err(|e| Error::from(e).with_call_context("Failed to start workflow"))?;
 
         tracing::debug!(
             workflow_id = %handle.workflow_id(),
@@ -511,12 +495,8 @@ impl Client {
 
         let mut requests = Vec::with_capacity(inputs.len());
         for input in &inputs {
-            let input_bytes = serde_json::to_vec(input).map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to serialize input: {}",
-                    e
-                )))
-            })?;
+            let input_bytes = serde_json::to_vec(input)
+                .map_err(|e| Error::Serialization(format!("Failed to serialize input: {e}")))?;
 
             // The server generates each workflow id.
             requests.push(start_opts(
@@ -528,12 +508,10 @@ impl Client {
         }
 
         let client = self.core_client.as_ref().clone().with_namespace(&namespace);
-        let core_handles = client.batch_start_workflows(requests).await.map_err(|e| {
-            Error::Client(crate::error::ClientError::RequestFailed(format!(
-                "Failed to batch start workflows: {}",
-                e
-            )))
-        })?;
+        let core_handles = client
+            .batch_start_workflows(requests)
+            .await
+            .map_err(|e| Error::from(e).with_call_context("Failed to batch start workflows"))?;
 
         let handles = core_handles
             .into_iter()
@@ -679,12 +657,10 @@ impl Client {
         options: orcher_sdk_core::ListWorkflowsOptions,
     ) -> Result<orcher_sdk_core::WorkflowListPage> {
         let client = self.core_client.as_ref().clone();
-        client.list_workflows(options).await.map_err(|e| {
-            Error::Client(crate::error::ClientError::RequestFailed(format!(
-                "Failed to list workflows: {}",
-                e
-            )))
-        })
+        client
+            .list_workflows(options)
+            .await
+            .map_err(|e| Error::from(e).with_call_context("Failed to list workflows"))
     }
 
     /// Searches workflow executions with an SQL-like query.
@@ -694,12 +670,10 @@ impl Client {
         options: orcher_sdk_core::SearchWorkflowsOptions,
     ) -> Result<orcher_sdk_core::WorkflowListPage> {
         let client = self.core_client.as_ref().clone();
-        client.search_workflows(query, options).await.map_err(|e| {
-            Error::Client(crate::error::ClientError::RequestFailed(format!(
-                "Failed to search workflows: {}",
-                e
-            )))
-        })
+        client
+            .search_workflows(query, options)
+            .await
+            .map_err(|e| Error::from(e).with_call_context("Failed to search workflows"))
     }
 
     // ============================================================================
@@ -717,12 +691,7 @@ impl Client {
         self.namespace_client
             .create_namespace(name, retention_days)
             .await
-            .map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to create namespace: {}",
-                    e
-                )))
-            })
+            .map_err(|e| Error::from(e).with_call_context("Failed to create namespace"))
     }
 
     /// Fetches a namespace by name.
@@ -733,12 +702,7 @@ impl Client {
         self.namespace_client
             .get_namespace(name)
             .await
-            .map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to get namespace: {}",
-                    e
-                )))
-            })
+            .map_err(|e| Error::from(e).with_call_context("Failed to get namespace"))
     }
 
     /// Lists namespaces, returning at most the first 100.
@@ -747,12 +711,7 @@ impl Client {
             .namespace_client
             .list_namespaces(100, 0)
             .await
-            .map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to list namespaces: {}",
-                    e
-                )))
-            })?;
+            .map_err(|e| Error::from(e).with_call_context("Failed to list namespaces"))?;
         Ok(namespaces)
     }
 
@@ -767,12 +726,7 @@ impl Client {
         self.namespace_client
             .update_namespace(name, description, "", 0)
             .await
-            .map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to update namespace: {}",
-                    e
-                )))
-            })
+            .map_err(|e| Error::from(e).with_call_context("Failed to update namespace"))
     }
 
     /// Deprecates a namespace, so no new workflows can be started in it.
@@ -781,12 +735,7 @@ impl Client {
             .deprecate_namespace(name)
             .await
             .map(|_| ())
-            .map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to deprecate namespace: {}",
-                    e
-                )))
-            })
+            .map_err(|e| Error::from(e).with_call_context("Failed to deprecate namespace"))
     }
 
     /// Soft-deletes a namespace.
@@ -794,12 +743,7 @@ impl Client {
         self.namespace_client
             .delete_namespace(name)
             .await
-            .map_err(|e| {
-                Error::Client(crate::error::ClientError::RequestFailed(format!(
-                    "Failed to delete namespace: {}",
-                    e
-                )))
-            })
+            .map_err(|e| Error::from(e).with_call_context("Failed to delete namespace"))
     }
 
     /// The configuration this client was built with.
