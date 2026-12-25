@@ -1,0 +1,55 @@
+# Upgrading
+
+This file lists what changes for your code from one release to the next, and
+what to use in place of anything deprecated.
+
+## How deprecation works
+
+- A deprecated item is marked `#[deprecated]` with the release it was
+  deprecated in and what to use instead, so the compiler warns where you use it.
+  It is listed here and in the changelog.
+- It keeps working for at least two minor releases and six months, whichever is
+  longer.
+- It is removed only in a major release. Before 1.0 that means a release that
+  says so here; nothing deprecated is removed in 0.x without one.
+
+## 0.19.0
+
+The Rust SDK now uses the names the other Orcher SDKs use. Each old name still
+works and gives a deprecation warning.
+
+| Deprecated | Use instead |
+|---|---|
+| `ctx.rand()` | `ctx.random()` |
+| `Client::with_encryption(&key)` and `WorkerBuilder::with_encryption(&key)` | `.encryption(Encryption::new(key))`. Add older keys with `.decryption_key(id, key)`, and create a key with `Encryption::generate_key()`. |
+| `Client::with_gzip_compression()` and `WorkerBuilder::with_gzip_compression()` | `.compression(Compression::Gzip)` |
+| `ctx.execute_child_workflow_with_options(wf, input, options)` | `ctx.execute_child_workflow(wf, input).options(options)`, or chain single options such as `.workflow_id(..)`, `.task_queue(..)` and `.execution_timeout(..)` |
+| `ctx.start_child_workflow_with_options(wf, input, options)` | `ctx.start_child_workflow(wf, input).options(options)`, with the same chained options |
+| `client.get_workflow_handle_with_run_id(id, run_id)` | `client.get_workflow_handle(id).await?.for_run(run_id)` |
+| `WorkerBuilder::poll_interval(..)` and `WorkerConfig::poll_interval` | Nothing: it never had an effect, since workers hold long polls open. Remove the call. |
+
+New:
+
+- `WorkerBuilder::shutdown_grace_time(duration)`: how long a stopping worker
+  lets the work it is running finish before handing the rest back to the engine
+  (default 30 seconds, as in every SDK).
+
+Your code still builds as it is: `execute_child_workflow` and
+`start_child_workflow` now return a call that you can chain options onto, and
+awaiting it gives the same result as before.
+
+```rust
+// Before
+let receipt: Receipt = ctx
+    .execute_child_workflow_with_options(charge, order, ChildWorkflowOptions {
+        workflow_id: Some(format!("charge-{id}")),
+        ..Default::default()
+    })
+    .await?;
+
+// Now
+let receipt: Receipt = ctx
+    .execute_child_workflow(charge, order)
+    .workflow_id(format!("charge-{id}"))
+    .await?;
+```
