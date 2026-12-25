@@ -1520,7 +1520,8 @@ mod tests {
             false,
             "1.0".into(),
         );
-        ctx.start_child_workflow_with_options("ship", 7, child)
+        ctx.start_child_workflow("ship", 7)
+            .options(child)
             .await
             .unwrap();
         ctx.restart_fresh_with(8, Some(restart)).unwrap();
@@ -1957,9 +1958,9 @@ mod tests {
     async fn a_run_under_the_kernel_scheme_draws_the_kernels_values() {
         let ctx = load(under_the_kernel("lineage-1"), "contract").unwrap().ctx;
         let mut kernel = orcher_sdk_core::kernel::random::RunRandom::for_lineage("lineage-1");
-        assert_eq!(ctx.rand().uuid().to_string(), kernel.uuid());
-        assert_eq!(ctx.rand().random(), kernel.next_f64());
-        assert_eq!(ctx.rand().bool(), kernel.next_bool());
+        assert_eq!(ctx.random().uuid().to_string(), kernel.uuid());
+        assert_eq!(ctx.random().random(), kernel.next_f64());
+        assert_eq!(ctx.random().bool(), kernel.next_bool());
     }
 
     /// A run under this SDK's own scheme keeps this SDK's ids.

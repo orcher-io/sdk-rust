@@ -127,7 +127,7 @@ impl WorkflowTime {
     /// # struct Order { order_id: String, created_at: i64 }
     /// # async fn example(ctx: &WorkflowContext) -> Result<Order> {
     /// let order = Order {
-    ///     order_id: format!("ORD-{}", ctx.rand().uuid()),
+    ///     order_id: format!("ORD-{}", ctx.random().uuid()),
     ///     created_at: ctx.time().now(), // From the journal, not the clock.
     /// };
     /// # Ok(order)

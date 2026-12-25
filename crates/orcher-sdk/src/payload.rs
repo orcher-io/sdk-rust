@@ -69,10 +69,9 @@ pub use orcher_sdk_core::payload::Payload;
 /// The codecs a client and a worker apply to every payload: gzip
 /// compression, AES-256-GCM encryption, and a chain of the two.
 ///
-/// [`Client::with_encryption`] and [`WorkerBuilder::with_encryption`] cover
-/// one unnamed key. Build a chain here to name the key, which is what makes
-/// rotating it possible later, to keep reading with keys that have been
-/// rotated out, or to compress before encrypting:
+/// [`Encryption`](crate::Encryption) and [`Compression`](crate::Compression)
+/// cover encryption with key rotation and gzip. Build a chain here only to
+/// add a codec of your own:
 ///
 /// ```rust
 /// use std::sync::Arc;
@@ -96,9 +95,7 @@ pub use orcher_sdk_core::payload::Payload;
 /// Give the same chain to [`Client::with_codec_chain`] and
 /// [`WorkerBuilder::with_codec_chain`].
 ///
-/// [`Client::with_encryption`]: crate::Client::with_encryption
 /// [`Client::with_codec_chain`]: crate::Client::with_codec_chain
-/// [`WorkerBuilder::with_encryption`]: crate::WorkerBuilder::with_encryption
 /// [`WorkerBuilder::with_codec_chain`]: crate::WorkerBuilder::with_codec_chain
 pub mod codec {
     pub use orcher_sdk_core::payload::codec::{

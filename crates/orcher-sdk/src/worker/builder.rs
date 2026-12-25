@@ -32,7 +32,7 @@ use tokio::sync::RwLock;
 /// # }
 /// ```
 pub struct WorkerBuilder {
-    config: WorkerConfig,
+    pub(crate) config: WorkerConfig,
     registry: Registry,
     interceptor_chain: InterceptorChain,
 }
@@ -173,16 +173,10 @@ impl WorkerBuilder {
         self
     }
 
-    /// Sets the interval between polls for work (default: 100 ms).
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// # use orcher_sdk::prelude::*;
-    /// # use std::time::Duration;
-    /// let builder = WorkerBuilder::new()
-    ///     .poll_interval(Duration::from_millis(200));
-    /// ```
+    /// Has no effect: the worker holds long polls open, so there is no
+    /// interval between them. Kept so existing code builds.
+    #[deprecated(since = "0.19.0", note = "has no effect: workers hold long polls open")]
+    #[allow(deprecated)]
     pub fn poll_interval(mut self, interval: Duration) -> Self {
         self.config.poll_interval = interval;
         self
@@ -254,6 +248,21 @@ impl WorkerBuilder {
     /// ```
     pub fn max_sessions(mut self, max: usize) -> Self {
         self.config.max_sessions = max;
+        self
+    }
+
+    /// How long a stopping worker lets the work it is running finish before
+    /// handing what is left back to the engine for another worker (default:
+    /// 30 seconds, as in every SDK). Tasks still running then are asked to
+    /// cancel.
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// # use std::time::Duration;
+    /// let builder = WorkerBuilder::new().shutdown_grace_time(Duration::from_secs(60));
+    /// ```
+    pub fn shutdown_grace_time(mut self, grace: Duration) -> Self {
+        self.config.shutdown_grace_time = grace;
         self
     }
 
@@ -414,6 +423,33 @@ impl WorkerBuilder {
     }
 
     /// Encrypts every payload this worker sends with AES-256-GCM and
+    /// decrypts every payload it receives, with the key the clients use
+    /// ([`ClientConfig::encryption`](crate::client::ClientConfig::encryption)).
+    /// A payload that cannot be decrypted fails the workflow step or task it
+    /// belongs to. Replaces a chain set with [`WorkerBuilder::with_codec_chain`].
+    pub fn encryption(mut self, encryption: crate::Encryption) -> Self {
+        self.config.encryption = Some(encryption);
+        self.config.codec_chain = crate::encryption::codec_chain(
+            self.config.encryption.as_ref(),
+            self.config.compression,
+        );
+        self
+    }
+
+    /// Compresses every payload this worker sends and decompresses every
+    /// payload it receives, as the clients do. With encryption too, payloads
+    /// are compressed first. Replaces a chain set with
+    /// [`WorkerBuilder::with_codec_chain`].
+    pub fn compression(mut self, compression: crate::Compression) -> Self {
+        self.config.compression = Some(compression);
+        self.config.codec_chain = crate::encryption::codec_chain(
+            self.config.encryption.as_ref(),
+            self.config.compression,
+        );
+        self
+    }
+
+    /// Encrypts every payload this worker sends with AES-256-GCM and
     /// decrypts every payload it receives: workflow and task inputs and
     /// results, event payloads, query and update arguments and answers,
     /// recorded step values, heartbeat details, actor operations and state.
@@ -428,6 +464,7 @@ impl WorkerBuilder {
     /// Replaces any codec chain already configured.
     ///
     /// [`Client::with_encryption`]: crate::client::Client::with_encryption
+    #[deprecated(since = "0.19.0", note = "use `.encryption(Encryption::new(key))`")]
     pub fn with_encryption(self, key: &[u8; 32]) -> Self {
         use crate::payload::codec::{CodecChain, EncryptionPayloadCodec};
         self.with_codec_chain(Arc::new(
@@ -439,6 +476,7 @@ impl WorkerBuilder {
     /// decompresses every payload it receives.
     ///
     /// Replaces any codec chain already configured.
+    #[deprecated(since = "0.19.0", note = "use `.compression(Compression::Gzip)`")]
     pub fn with_gzip_compression(self) -> Self {
         use crate::payload::codec::{CodecChain, GzipPayloadCodec};
         self.with_codec_chain(Arc::new(
@@ -638,7 +676,7 @@ mod tests {
             .identity("test-service")
             .max_concurrent_workflows(50)
             .max_concurrent_tasks(100)
-            .poll_interval(Duration::from_millis(200));
+            .shutdown_grace_time(Duration::from_secs(60));
 
         assert_eq!(builder.config.server_url, "http://test:1234");
         assert_eq!(builder.config.namespace, "test-ns");
@@ -646,7 +684,11 @@ mod tests {
         assert_eq!(builder.config.identity, "test-service");
         assert_eq!(builder.config.max_concurrent_workflows, 50);
         assert_eq!(builder.config.max_concurrent_tasks, 100);
-        assert_eq!(builder.config.poll_interval, Duration::from_millis(200));
+        assert_eq!(builder.config.shutdown_grace_time, Duration::from_secs(60));
+        assert_eq!(
+            WorkerBuilder::new().config.shutdown_grace_time,
+            Duration::from_secs(30)
+        );
     }
 
     #[tokio::test]

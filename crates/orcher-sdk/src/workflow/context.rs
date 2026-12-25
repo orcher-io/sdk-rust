@@ -1042,20 +1042,27 @@ impl WorkflowContext {
     // ============================================================================
 
     /// Starts a child workflow and waits for its result.
-    pub async fn execute_child_workflow<I, O>(&self, workflow_type: &str, input: I) -> Result<O>
+    pub fn execute_child_workflow<I, O>(
+        &self,
+        workflow_type: &str,
+        input: I,
+    ) -> crate::workflow::ChildWorkflowCall<'_, O>
     where
         I: Serialize,
-        O: DeserializeOwned,
+        O: DeserializeOwned + Send + 'static,
     {
-        self.execute_child_workflow_with_options(
+        crate::workflow::ChildWorkflowCall::new(
+            self,
             workflow_type,
-            input,
-            ChildWorkflowOptions::default(),
+            Self::encode_child_input(&input),
         )
-        .await
     }
 
-    /// Starts a child workflow with custom options and waits for its result.
+    /// Starts a child workflow with `options` and waits for its result.
+    #[deprecated(
+        since = "0.19.0",
+        note = "chain the options on `execute_child_workflow(..)`, as every SDK does"
+    )]
     pub async fn execute_child_workflow_with_options<I, O>(
         &self,
         workflow_type: &str,
@@ -1066,9 +1073,24 @@ impl WorkflowContext {
         I: Serialize,
         O: DeserializeOwned,
     {
+        self.run_child_workflow(workflow_type, Self::encode_child_input(&input), options)
+            .await
+    }
+
+    /// Starts a child workflow and waits for its result: the body of a
+    /// [`ChildWorkflowCall`](crate::workflow::ChildWorkflowCall).
+    pub(crate) async fn run_child_workflow<O>(
+        &self,
+        workflow_type: &str,
+        input: Result<Vec<u8>>,
+        options: ChildWorkflowOptions,
+    ) -> Result<O>
+    where
+        O: DeserializeOwned,
+    {
         // Advances the sequence and derives a stable child id.
         let handle = self
-            .start_child_workflow_with_options(workflow_type, input, options)
+            .begin_child_workflow(workflow_type, input, options)
             .await?;
 
         self.cancellation_for(&format!("child:{}", handle.id()))?;
@@ -1117,23 +1139,27 @@ impl WorkflowContext {
     }
 
     /// Starts a child workflow and returns a handle without waiting for it.
-    pub async fn start_child_workflow<I>(
+    pub fn start_child_workflow<I>(
         &self,
         workflow_type: &str,
         input: I,
-    ) -> Result<ChildWorkflowHandle>
+    ) -> crate::workflow::ChildWorkflowStart<'_>
     where
         I: Serialize,
     {
-        self.start_child_workflow_with_options(
+        crate::workflow::ChildWorkflowStart::new(
+            self,
             workflow_type,
-            input,
-            ChildWorkflowOptions::default(),
+            Self::encode_child_input(&input),
         )
-        .await
     }
 
-    /// Starts a child workflow with custom options and returns a handle.
+    /// Starts a child workflow with `options` and returns a handle without
+    /// waiting for it.
+    #[deprecated(
+        since = "0.19.0",
+        note = "chain the options on `start_child_workflow(..)`, as every SDK does"
+    )]
     pub async fn start_child_workflow_with_options<I>(
         &self,
         workflow_type: &str,
@@ -1143,9 +1169,19 @@ impl WorkflowContext {
     where
         I: Serialize,
     {
-        let input_bytes = serde_json::to_vec(&input).map_err(|e| {
-            Error::Serialization(format!("Failed to serialize child workflow input: {}", e))
-        })?;
+        self.begin_child_workflow(workflow_type, Self::encode_child_input(&input), options)
+            .await
+    }
+
+    /// Starts a child workflow: the body of a
+    /// [`ChildWorkflowStart`](crate::workflow::ChildWorkflowStart).
+    pub(crate) async fn begin_child_workflow(
+        &self,
+        workflow_type: &str,
+        input: Result<Vec<u8>>,
+        options: ChildWorkflowOptions,
+    ) -> Result<ChildWorkflowHandle> {
+        let input_bytes = input?;
 
         // Take the sequence first so the default child id is the same on every replay.
         let sequence = self.next_sequence();
@@ -1954,6 +1990,13 @@ impl WorkflowContext {
     // ============================================================================
 
     /// Buffers an event with no known position, for `wait_for_event` to consume.
+    /// A child workflow's input as it is sent.
+    fn encode_child_input<I: Serialize>(input: &I) -> Result<Vec<u8>> {
+        serde_json::to_vec(input).map_err(|e| {
+            Error::Serialization(format!("Failed to serialize child workflow input: {}", e))
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn buffer_event(&self, event_name: impl Into<String>, payload: Vec<u8>) {
         self.buffer_event_at(event_name, payload, None);
@@ -2071,23 +2114,29 @@ impl WorkflowContext {
     /// # use orcher_sdk::prelude::*;
     /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
     /// // Deterministic UUIDs.
-    /// let order_id = format!("ORD-{}", ctx.rand().uuid());
-    /// let confirmation = format!("CONF-{}", ctx.rand().uuid());
+    /// let order_id = format!("ORD-{}", ctx.random().uuid());
+    /// let confirmation = format!("CONF-{}", ctx.random().uuid());
     ///
     /// // A float in [0.0, 1.0).
-    /// let priority = ctx.rand().random();
+    /// let priority = ctx.random().random();
     ///
     /// // An integer in a range.
-    /// let discount = ctx.rand().random_range(5..=20);
+    /// let discount = ctx.random().random_range(5..=20);
     ///
     /// // One element of a slice.
-    /// let shipping = ctx.rand().choose(&["standard", "express", "overnight"]);
+    /// let shipping = ctx.random().choose(&["standard", "express", "overnight"]);
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// Never call `Uuid::new_v4()` or a thread RNG directly in workflow code: a replay
     /// would draw different values than the original run did.
+    pub fn random(&self) -> &WorkflowRand {
+        &self.rand
+    }
+
+    /// The same as [`WorkflowContext::random`], under its old name.
+    #[deprecated(since = "0.19.0", note = "use `ctx.random()`, the name every SDK uses")]
     pub fn rand(&self) -> &WorkflowRand {
         &self.rand
     }
@@ -2138,7 +2187,7 @@ impl WorkflowContext {
     /// durable entity) use this to keep their history from growing without bound, and to
     /// pick up new code periodically.
     ///
-    /// The new run has a new run id, an empty history, and fresh `ctx.rand()` and
+    /// The new run has a new run id, an empty history, and fresh `ctx.random()` and
     /// `ctx.time()`. It keeps the workflow type and task queue and gets empty input; no
     /// state carries over. To pass state, or to change the type or queue, use
     /// [`restart_fresh_with`](Self::restart_fresh_with).
@@ -2878,11 +2927,8 @@ mod tests {
     #[tokio::test]
     async fn an_explicit_child_id_is_kept() {
         let child = context_of("order-a")
-            .start_child_workflow_with_options(
-                "charge",
-                (),
-                ChildWorkflowOptions::new().workflow_id("charge-order-a"),
-            )
+            .start_child_workflow("charge", ())
+            .options(ChildWorkflowOptions::new().workflow_id("charge-order-a"))
             .await
             .unwrap();
         assert_eq!(child.id(), "charge-order-a");

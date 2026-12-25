@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
-/// Deterministic random source for workflow code, available as `ctx.rand()`.
+/// Deterministic random source for workflow code, available as `ctx.random()`.
 ///
 /// Workflow code is replayed, so it must produce the same values every time it runs.
 /// `Uuid::new_v4()` or `rand::random()` return new values on replay and break that rule;
@@ -49,20 +49,20 @@ use uuid::Uuid;
 /// # use orcher_sdk::prelude::*;
 /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
 /// // Deterministic UUID (same on replay)
-/// let order_id = format!("ORD-{}", ctx.rand().uuid());
-/// let confirmation = format!("CONF-{}", ctx.rand().uuid());
+/// let order_id = format!("ORD-{}", ctx.random().uuid());
+/// let confirmation = format!("CONF-{}", ctx.random().uuid());
 ///
 /// // Deterministic random number [0.0, 1.0)
-/// let priority = ctx.rand().random();
+/// let priority = ctx.random().random();
 ///
 /// // Random value in a range
-/// let discount = ctx.rand().random_range(5..=20);
+/// let discount = ctx.random().random_range(5..=20);
 ///
 /// // Random boolean (50/50)
-/// let should_expedite = ctx.rand().bool();
+/// let should_expedite = ctx.random().bool();
 ///
 /// // Random selection from slice
-/// let shipping_method = ctx.rand().choose(&["standard", "express", "overnight"]);
+/// let shipping_method = ctx.random().choose(&["standard", "express", "overnight"]);
 /// # Ok(())
 /// # }
 /// ```
@@ -84,8 +84,8 @@ use uuid::Uuid;
 /// # use orcher_sdk::prelude::*;
 /// # fn example(ctx: &WorkflowContext) {
 /// // Same on every run, so replay is safe.
-/// let id = ctx.rand().uuid();
-/// let value = ctx.rand().random();
+/// let id = ctx.random().uuid();
+/// let value = ctx.random().random();
 /// # }
 /// ```
 #[derive(Debug, Clone)]
@@ -155,7 +155,7 @@ impl rand::RngCore for KernelRng<'_> {
 impl WorkflowRand {
     /// Creates a random source for the given workflow ID, starting at counter 0.
     ///
-    /// Workflow code normally uses `ctx.rand()` rather than creating one.
+    /// Workflow code normally uses `ctx.random()` rather than creating one.
     ///
     /// # Examples
     ///
@@ -234,7 +234,7 @@ impl WorkflowRand {
     /// # use orcher_sdk::prelude::*;
     /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
     /// // The key is the same on every replay.
-    /// let idempotency_key = format!("PAY-{}", ctx.rand().uuid());
+    /// let idempotency_key = format!("PAY-{}", ctx.random().uuid());
     ///
     /// // So the task receives the same key each time it is scheduled.
     /// let payment_id: String = ctx.execute_task(
@@ -272,7 +272,7 @@ impl WorkflowRand {
     /// ```rust
     /// # use orcher_sdk::prelude::*;
     /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
-    /// let priority = ctx.rand().random();
+    /// let priority = ctx.random().random();
     ///
     /// let queue = if priority < 0.2 {
     ///     "high-priority"
@@ -320,8 +320,8 @@ impl WorkflowRand {
     /// ```rust
     /// # use orcher_sdk::prelude::*;
     /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
-    /// let discount_percentage = ctx.rand().random_range(5..=20);
-    /// let discount_code = format!("SAVE{}-{}", discount_percentage, ctx.rand().uuid());
+    /// let discount_percentage = ctx.random().random_range(5..=20);
+    /// let discount_code = format!("SAVE{}-{}", discount_percentage, ctx.random().uuid());
     /// # Ok(())
     /// # }
     /// ```
@@ -354,7 +354,7 @@ impl WorkflowRand {
     /// ```rust
     /// # use orcher_sdk::prelude::*;
     /// # async fn example(ctx: &WorkflowContext, order_id: String) -> Result<String> {
-    /// let use_new_feature = ctx.rand().bool();
+    /// let use_new_feature = ctx.random().bool();
     ///
     /// let receipt: String = if use_new_feature {
     ///     ctx.execute_task("new_payment_flow", order_id).await?
@@ -398,7 +398,7 @@ impl WorkflowRand {
     /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
     /// let servers = vec!["server1.com", "server2.com", "server3.com"];
     /// let server = ctx
-    ///     .rand()
+    ///     .random()
     ///     .choose(&servers)
     ///     .ok_or_else(|| Error::Other("no servers available".to_string()))?;
     ///
@@ -439,7 +439,7 @@ impl WorkflowRand {
     /// # use orcher_sdk::prelude::*;
     /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
     /// let mut items = vec!["item1", "item2", "item3", "item4"];
-    /// ctx.rand().shuffle(&mut items);
+    /// ctx.random().shuffle(&mut items);
     ///
     /// for item in items {
     ///     let _processed: bool = ctx.execute_task("process_item", item).await?;
@@ -483,7 +483,7 @@ impl WorkflowRand {
     /// # use orcher_sdk::prelude::*;
     /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
     /// let all_users = vec!["user1", "user2", "user3", "user4", "user5"];
-    /// let sample = ctx.rand().choose_multiple(&all_users, 2);
+    /// let sample = ctx.random().choose_multiple(&all_users, 2);
     ///
     /// for user in sample {
     ///     let _sent: bool = ctx.execute_task("send_survey", user).await?;

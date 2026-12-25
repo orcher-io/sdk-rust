@@ -206,6 +206,24 @@ impl Client {
     // Configuration
     // ============================================================================
 
+    /// Encrypts every payload this client sends and decrypts every payload
+    /// it receives, as [`ClientConfig::encryption`] does.
+    ///
+    /// [`ClientConfig::encryption`]: crate::client::ClientConfig::encryption
+    pub fn encryption(mut self, encryption: crate::Encryption) -> Self {
+        self.config = self.config.encryption(encryption);
+        self.rebuilt()
+    }
+
+    /// Compresses every payload this client sends and decompresses every
+    /// payload it receives, as [`ClientConfig::compression`] does.
+    ///
+    /// [`ClientConfig::compression`]: crate::client::ClientConfig::compression
+    pub fn compression(mut self, compression: crate::Compression) -> Self {
+        self.config = self.config.compression(compression);
+        self.rebuilt()
+    }
+
     /// Compresses every payload this client sends with gzip, and
     /// decompresses every payload it receives.
     ///
@@ -213,6 +231,7 @@ impl Client {
     /// the same setting ([`WorkerBuilder::with_gzip_compression`]).
     ///
     /// [`WorkerBuilder::with_gzip_compression`]: crate::worker::WorkerBuilder::with_gzip_compression
+    #[deprecated(since = "0.19.0", note = "use `.compression(Compression::Gzip)`")]
     pub fn with_gzip_compression(self) -> Self {
         use crate::payload::codec::{CodecChain, GzipPayloadCodec};
 
@@ -242,6 +261,7 @@ impl Client {
     ///
     /// [`WorkerBuilder::with_encryption`]: crate::worker::WorkerBuilder::with_encryption
     /// [`EncryptionPayloadCodec`]: crate::payload::codec::EncryptionPayloadCodec
+    #[deprecated(since = "0.19.0", note = "use `.encryption(Encryption::new(key))`")]
     pub fn with_encryption(self, key: &[u8; 32]) -> Self {
         use crate::payload::codec::{CodecChain, EncryptionPayloadCodec};
 
@@ -272,7 +292,7 @@ impl Client {
     /// Under it, a payload without every layer of the chain is refused, so
     /// with a chain that only compresses, an uncompressed payload is too.
     ///
-    /// It takes effect with [`Client::with_encryption`] or
+    /// It takes effect with [`Client::encryption`] or
     /// [`Client::with_codec_chain`], called before or after it, and applies
     /// from the next call on, on a new connection.
     pub fn reject_unencrypted(mut self) -> Self {
@@ -542,6 +562,7 @@ impl Client {
         &self,
         workflow_id: impl Into<String>,
     ) -> Result<WorkflowHandle> {
+        #[allow(deprecated)]
         self.get_workflow_handle_with_run_id(workflow_id, None)
             .await
     }
@@ -550,6 +571,10 @@ impl Client {
     ///
     /// No request is made; the workflow is checked on the first call through
     /// the handle. The handle uses the client's default namespace.
+    #[deprecated(
+        since = "0.19.0",
+        note = "use `get_workflow_handle(id).await?.for_run(run_id)`, as every SDK does"
+    )]
     pub async fn get_workflow_handle_with_run_id(
         &self,
         workflow_id: impl Into<String>,
@@ -913,6 +938,8 @@ mod tests {
             data_converter: None,
             codec_chain: None,
             reject_unencrypted: false,
+            encryption: None,
+            compression: None,
             api_key: None,
             organization_id: None,
             tls: None,

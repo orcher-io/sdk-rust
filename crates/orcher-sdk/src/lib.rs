@@ -86,6 +86,7 @@ pub mod __private {
 pub mod actor;
 pub mod client;
 pub mod debugging;
+pub mod encryption;
 pub mod error;
 pub mod interceptor;
 pub mod payload;
@@ -100,6 +101,7 @@ pub mod testing;
 
 pub use actor::{ActorContext, ActorKey, SharedActorContext};
 pub use client::Client;
+pub use encryption::{Compression, Encryption};
 pub use error::{Error, ErrorCode, Result, Severity, TaskFailureCode};
 pub use payload::{Payload, PayloadCodec};
 pub use task::{Task, TaskContext};
