@@ -95,8 +95,9 @@ impl ActorInvocationClient {
             )
             .await?;
 
-        let output = serde_json::from_slice(&result)
-            .map_err(|e| crate::error::Error::Serialization(e.to_string()))?;
+        let output = serde_json::from_slice(&result).map_err(|e| {
+            crate::error::Error::Serialization(crate::payload::read_failure::<O>(&e).to_string())
+        })?;
 
         Ok(output)
     }

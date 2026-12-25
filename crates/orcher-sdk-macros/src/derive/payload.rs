@@ -59,8 +59,10 @@ pub fn derive_payload(input: DeriveInput) -> Result<TokenStream, syn::Error> {
             pub fn from_payload(
                 payload: &::orcher_sdk::Payload
             ) -> ::std::result::Result<Self, ::orcher_sdk::Error> {
-                payload.to_json::<Self>()
-                    .map_err(|e| ::orcher_sdk::Error::Serialization(e.to_string()))
+                ::orcher_sdk::__private::serde_json::from_slice::<Self>(&payload.data)
+                    .map_err(|e| ::orcher_sdk::Error::Serialization(
+                        ::orcher_sdk::__private::read_failure::<Self>(&e)
+                    ))
             }
 
             /// Consumes this value and serializes it to a JSON payload.

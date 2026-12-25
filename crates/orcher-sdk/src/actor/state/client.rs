@@ -220,7 +220,7 @@ impl ActorStateClient {
                     Ok(value) => Ok(Some(value)),
                     Err(e) => Err(Error::Serialization(format!(
                         "Failed to deserialize cached state: {}",
-                        e
+                        crate::payload::read_failure::<T>(&e)
                     ))),
                 };
             }
@@ -253,9 +253,12 @@ impl ActorStateClient {
             cache.insert(cache_key, value_bytes.clone()).await;
         }
 
-        serde_json::from_slice(&value_bytes)
-            .map(Some)
-            .map_err(|e| Error::Serialization(format!("Failed to deserialize state: {}", e)))
+        serde_json::from_slice(&value_bytes).map(Some).map_err(|e| {
+            Error::Serialization(format!(
+                "Failed to deserialize state: {}",
+                crate::payload::read_failure::<T>(&e)
+            ))
+        })
     }
 
     /// Reads a state value together with its version.
@@ -284,7 +287,10 @@ impl ActorStateClient {
                 match mock.get(&storage_key).await {
                     Some(bytes) => {
                         let value = serde_json::from_slice(&bytes).map_err(|e| {
-                            Error::Serialization(format!("Failed to deserialize state: {}", e))
+                            Error::Serialization(format!(
+                                "Failed to deserialize state: {}",
+                                crate::payload::read_failure::<T>(&e)
+                            ))
                         })?;
                         Ok((Some(value), String::new()))
                     }
@@ -301,7 +307,10 @@ impl ActorStateClient {
                 {
                     Some(stored) if !stored.value.is_empty() => {
                         let value = serde_json::from_slice(&stored.value).map_err(|e| {
-                            Error::Serialization(format!("Failed to deserialize state: {}", e))
+                            Error::Serialization(format!(
+                                "Failed to deserialize state: {}",
+                                crate::payload::read_failure::<T>(&e)
+                            ))
                         })?;
                         Ok((Some(value), stored.version))
                     }

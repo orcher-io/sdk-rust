@@ -148,7 +148,10 @@ fn decode_input(operation: &OperationInfo) -> (TokenStream, TokenStream) {
             let input: #input_ty = ::orcher_sdk::__private::serde_json::from_slice(&payload)
                 .map_err(|e| ::orcher_sdk::error::Error::Worker(
                     ::orcher_sdk::error::WorkerError::InvalidConfiguration(
-                        format!("Failed to deserialize the operation's input: {}", e)
+                        format!(
+                            "Failed to deserialize the operation's input: {}",
+                            ::orcher_sdk::__private::read_failure::<#input_ty>(&e)
+                        )
                     )
                 ))?;
         },

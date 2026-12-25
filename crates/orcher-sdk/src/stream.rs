@@ -178,7 +178,8 @@ impl StreamChunk {
     ///
     /// When the chunk does not decode as `T`.
     pub fn value<T: DeserializeOwned>(&self) -> Result<T> {
-        serde_json::from_slice(&self.data).map_err(|e| Error::Serialization(e.to_string()))
+        serde_json::from_slice(&self.data)
+            .map_err(|e| Error::Serialization(crate::payload::read_failure::<T>(&e).to_string()))
     }
 }
 

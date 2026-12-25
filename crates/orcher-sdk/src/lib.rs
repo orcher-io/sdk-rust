@@ -81,6 +81,12 @@ pub mod __private {
     #[cfg(feature = "auto-register")]
     pub use inventory;
     pub use serde_json;
+
+    /// What generated code says when its input can't be read: the type and
+    /// the place, never the value.
+    pub fn read_failure<T: ?Sized>(error: &serde_json::Error) -> String {
+        crate::payload::read_failure::<T>(error).to_string()
+    }
 }
 
 pub mod actor;

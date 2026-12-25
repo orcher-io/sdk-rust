@@ -181,7 +181,10 @@ impl TaskProbe {
             .flatten()
             .map(|bytes| {
                 serde_json::from_slice(bytes).map_err(|e| {
-                    Error::Serialization(format!("heartbeat details do not decode: {e}"))
+                    Error::Serialization(format!(
+                        "heartbeat details do not decode: {}",
+                        crate::payload::read_failure::<T>(&e)
+                    ))
                 })
             })
             .collect()

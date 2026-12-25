@@ -322,7 +322,10 @@ impl Saga {
 
             let input_result: Result<serde_json::Value> =
                 serde_json::from_slice(&entry.compensation_input).map_err(|e| {
-                    Error::Serialization(format!("Failed to deserialize compensation input: {}", e))
+                    Error::Serialization(format!(
+                        "Failed to deserialize compensation input: {}",
+                        crate::payload::read_failure::<serde_json::Value>(&e)
+                    ))
                 });
 
             let compensation_result: Result<serde_json::Value> = match input_result {

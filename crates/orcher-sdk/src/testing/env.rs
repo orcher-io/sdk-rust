@@ -374,7 +374,7 @@ impl TestEnv {
                     return Box::pin(async move {
                         Err(Error::Serialization(format!(
                             "Failed to deserialize input: {}",
-                            e
+                            crate::payload::read_failure::<I>(&e)
                         )))
                     })
                         as std::pin::Pin<
@@ -437,7 +437,7 @@ impl TestEnv {
                     return Box::pin(async move {
                         Err(Error::Serialization(format!(
                             "Failed to deserialize input: {}",
-                            e
+                            crate::payload::read_failure::<I>(&e)
                         )))
                     })
                         as Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send>>;
@@ -662,8 +662,12 @@ impl TestEnv {
             )));
         };
 
-        let result: O = serde_json::from_slice(&result_bytes)
-            .map_err(|e| Error::Serialization(format!("Failed to deserialize output: {}", e)))?;
+        let result: O = serde_json::from_slice(&result_bytes).map_err(|e| {
+            Error::Serialization(format!(
+                "Failed to deserialize output: {}",
+                crate::payload::read_failure::<O>(&e)
+            ))
+        })?;
 
         Ok(result)
     }
@@ -709,8 +713,12 @@ impl TestEnv {
             )))
         })?;
 
-        let value: T = serde_json::from_slice(value_bytes)
-            .map_err(|e| Error::Serialization(format!("Failed to deserialize state: {}", e)))?;
+        let value: T = serde_json::from_slice(value_bytes).map_err(|e| {
+            Error::Serialization(format!(
+                "Failed to deserialize state: {}",
+                crate::payload::read_failure::<T>(&e)
+            ))
+        })?;
 
         Ok(value)
     }
