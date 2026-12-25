@@ -141,6 +141,70 @@ pub enum ErrorCode {
     IoError,
     /// Internal/unknown error
     Internal,
+
+    // The codes sdk-core gives a client call, spelled as in the Go and Java
+    // SDKs.
+    /// The workflow run failed.
+    WorkflowExecutionFailed,
+    /// The workflow run was terminated.
+    WorkflowTerminated,
+    /// A call ran out of time.
+    Timeout,
+    /// The caller is not authenticated, for example a refused API key.
+    Unauthenticated,
+    /// The caller may not do this, for example a missing scope.
+    PermissionDenied,
+    /// The request is not valid.
+    InvalidArgument,
+    /// The engine has no such thing.
+    NotFound,
+    /// The thing already exists.
+    AlreadyExists,
+    /// The engine is unavailable for now; trying again may succeed.
+    Unavailable,
+    /// The system is not in a state that allows this.
+    FailedPrecondition,
+    /// The call was aborted, typically by a conflict.
+    Aborted,
+    /// A value is outside its allowed range, such as a message over a size limit.
+    OutOfRange,
+    /// The engine does not implement this.
+    Unimplemented,
+    /// Data was lost or corrupted.
+    DataLoss,
+    /// No more specific code applies.
+    Unknown,
+}
+
+impl ErrorCode {
+    /// The code for one of sdk-core's codes.
+    fn from_core(code: orcher_sdk_core::ErrorCode) -> Self {
+        use orcher_sdk_core::ErrorCode as Core;
+        match code {
+            Core::WorkflowNotFound => Self::WorkflowNotFound,
+            Core::WorkflowAlreadyExists => Self::WorkflowAlreadyExists,
+            Core::WorkflowExecutionFailed => Self::WorkflowExecutionFailed,
+            Core::WorkflowCanceled => Self::WorkflowCanceled,
+            Core::WorkflowTerminated => Self::WorkflowTerminated,
+            Core::WorkflowTimeout => Self::WorkflowTimeout,
+            Core::Timeout => Self::Timeout,
+            Core::ConnectionFailed => Self::ConnectionFailed,
+            Core::Unauthenticated => Self::Unauthenticated,
+            Core::PermissionDenied => Self::PermissionDenied,
+            Core::InvalidArgument => Self::InvalidArgument,
+            Core::NotFound => Self::NotFound,
+            Core::AlreadyExists => Self::AlreadyExists,
+            Core::Unavailable => Self::Unavailable,
+            Core::ResourceExhausted => Self::ResourceExhausted,
+            Core::FailedPrecondition => Self::FailedPrecondition,
+            Core::Aborted => Self::Aborted,
+            Core::OutOfRange => Self::OutOfRange,
+            Core::Unimplemented => Self::Unimplemented,
+            Core::DataLoss => Self::DataLoss,
+            Core::Internal => Self::Internal,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 impl std::fmt::Display for ErrorCode {
@@ -178,6 +242,21 @@ impl std::fmt::Display for ErrorCode {
             Self::NetworkError => "NETWORK_ERROR",
             Self::IoError => "IO_ERROR",
             Self::Internal => "INTERNAL",
+            Self::WorkflowExecutionFailed => "WORKFLOW_EXECUTION_FAILED",
+            Self::WorkflowTerminated => "WORKFLOW_TERMINATED",
+            Self::Timeout => "TIMEOUT",
+            Self::Unauthenticated => "UNAUTHENTICATED",
+            Self::PermissionDenied => "PERMISSION_DENIED",
+            Self::InvalidArgument => "INVALID_ARGUMENT",
+            Self::NotFound => "NOT_FOUND",
+            Self::AlreadyExists => "ALREADY_EXISTS",
+            Self::Unavailable => "UNAVAILABLE",
+            Self::FailedPrecondition => "FAILED_PRECONDITION",
+            Self::Aborted => "ABORTED",
+            Self::OutOfRange => "OUT_OF_RANGE",
+            Self::Unimplemented => "UNIMPLEMENTED",
+            Self::DataLoss => "DATA_LOSS",
+            Self::Unknown => "UNKNOWN",
         };
         write!(f, "{}", s)
     }
@@ -409,6 +488,29 @@ pub enum WorkflowError {
         /// The timeout duration that was exceeded
         timeout: std::time::Duration,
     },
+
+    /// The run failed, as a client waiting on its result learns it.
+    #[error("Workflow failed: {0}")]
+    ExecutionFailed(
+        /// The engine's description of the failure
+        String,
+    ),
+
+    /// The run was terminated, as a client waiting on its result learns it.
+    #[error("Workflow terminated: {0}")]
+    Terminated(
+        /// The reason given, or the engine's description
+        String,
+    ),
+
+    /// The run hit its execution or run timeout, as a client waiting on its
+    /// result learns it. [`WorkflowError::Timeout`] is a timeout whose length
+    /// is known.
+    #[error("Workflow timed out: {0}")]
+    TimedOut(
+        /// The engine's description
+        String,
+    ),
 
     /// Workflow panicked
     #[error("Workflow panicked: {0}")]
@@ -667,6 +769,20 @@ pub enum ClientError {
         reason: String,
     },
 
+    /// A call that failed, with sdk-core's code and whether trying again
+    /// could succeed: the same three facts as the Go and Java SDKs' client
+    /// error.
+    #[error("{message}")]
+    #[non_exhaustive]
+    Failed {
+        /// Why the call failed
+        code: ErrorCode,
+        /// What happened, for people
+        message: String,
+        /// Whether the call could succeed if made again
+        retryable: bool,
+    },
+
     /// Request failed
     #[error("Request failed: {0}")]
     RequestFailed(
@@ -865,35 +981,14 @@ pub enum WorkerError {
 // Error Conversions
 // ============================================================================
 
-/// Translate a gRPC status code to its conventional HTTP equivalent.
-///
-/// This exists so that error classification (retryable or not) and the status a
-/// user sees are both meaningful. The mapping is the standard one. The cases that
-/// matter most are UNAVAILABLE and DEADLINE_EXCEEDED landing in 5xx so they are
-/// retried, and NOT_FOUND landing in 4xx so it is not.
-fn grpc_code_to_http_status(code: orcher_sdk_core::error::Code) -> u16 {
-    use orcher_sdk_core::error::Code;
-    match code {
-        Code::Ok => 200,
-        Code::InvalidArgument | Code::OutOfRange | Code::FailedPrecondition => 400,
-        Code::Unauthenticated => 401,
-        Code::PermissionDenied => 403,
-        Code::NotFound => 404,
-        Code::AlreadyExists | Code::Aborted => 409,
-        Code::Cancelled => 499,
-        Code::ResourceExhausted => 429,
-        Code::Unimplemented => 501,
-        Code::Unavailable => 503,
-        Code::DeadlineExceeded => 504,
-        // Internal, Unknown, DataLoss and anything new default to 500, which is
-        // retryable — the safer side for a transient server-side failure.
-        _ => 500,
-    }
-}
-
 impl From<orcher_sdk_core::error::Error> for Error {
     fn from(err: orcher_sdk_core::error::Error) -> Self {
         use orcher_sdk_core::error::Error as CoreError;
+        use orcher_sdk_core::types::WorkflowStatus;
+
+        // The code and the retry hint come from sdk-core, as in Go and Java.
+        let code = ErrorCode::from_core(err.result_code());
+        let retryable = err.is_retryable();
 
         match err {
             // Workflow errors
@@ -908,13 +1003,19 @@ impl From<orcher_sdk_core::error::Error> for Error {
                 workflow_id,
                 run_id,
             }),
-            CoreError::WorkflowExecutionFailed { message, .. } => {
-                Error::Workflow(WorkflowError::Panic(message))
-            }
+            // How a run ended, as the engine reported it.
+            CoreError::WorkflowExecutionFailed {
+                message, status, ..
+            } => match status {
+                WorkflowStatus::Cancelled => Error::Workflow(WorkflowError::Canceled),
+                WorkflowStatus::Terminated => Error::Workflow(WorkflowError::Terminated(message)),
+                WorkflowStatus::TimedOut => Error::Workflow(WorkflowError::TimedOut(message)),
+                _ => Error::Workflow(WorkflowError::ExecutionFailed(message)),
+            },
             CoreError::WorkflowCancelled { .. } => Error::Workflow(WorkflowError::Canceled),
-            CoreError::WorkflowTerminated { reason, .. } => Error::Workflow(WorkflowError::Panic(
-                reason.unwrap_or_else(|| "Workflow terminated".to_string()),
-            )),
+            CoreError::WorkflowTerminated { reason, .. } => Error::Workflow(
+                WorkflowError::Terminated(reason.unwrap_or_else(|| "terminated".to_string())),
+            ),
 
             // Task errors
             CoreError::TaskExecutionFailed { reason, .. } => {
@@ -944,13 +1045,10 @@ impl From<orcher_sdk_core::error::Error> for Error {
             CoreError::Codec(msg) => Error::Serialization(msg),
 
             // A call the engine refused.
-            CoreError::Status(status) => Error::Client(ClientError::ServerError {
-                // gRPC codes are 0-16, but `is_retryable` classifies ServerError by
-                // HTTP range. Storing the raw code would make every gRPC failure
-                // non-retryable, including UNAVAILABLE and DEADLINE_EXCEEDED, so
-                // translate to HTTP here at the boundary.
-                status: grpc_code_to_http_status(status.code()),
+            CoreError::Status(status) => Error::Client(ClientError::Failed {
+                code,
                 message: status.message().to_string(),
+                retryable,
             }),
 
             // Connection and auth errors
@@ -994,13 +1092,10 @@ impl From<orcher_sdk_core::error::Error> for Error {
             CoreError::CacheError(msg) => Error::Other(msg),
             CoreError::StateMachineError(msg) => Error::Workflow(WorkflowError::InvalidState(msg)),
 
-            // Context wrapper
+            // Context is for people: the error keeps what it is.
             CoreError::WithContext {
                 context, source, ..
-            } => {
-                let sdk_error: Error = (*source).into();
-                Error::Other(format!("{}: {}", context, sdk_error))
-            }
+            } => Error::from(*source).with_call_context(&context),
 
             // Passthrough
             CoreError::Other(err) => Error::Other(err.to_string()),
@@ -1072,6 +1167,7 @@ impl Error {
             // Client errors - connection and timeout are retryable
             Error::Client(ClientError::ConnectionFailed { .. }) => true,
             Error::Client(ClientError::Timeout { .. }) => true,
+            Error::Client(ClientError::Failed { retryable, .. }) => *retryable,
             Error::Client(ClientError::RequestFailed(_)) => true,
             Error::Client(ClientError::ServerError { status, .. }) => {
                 // 5xx are retryable and 4xx are not, except 429 (gRPC
@@ -1143,12 +1239,55 @@ impl Error {
             Error::Worker(WorkerError::InvalidConfiguration(_)) => true,
             Error::Worker(WorkerError::HandlerNotFound { .. }) => true,
 
+            // A call refused for a reason that trying again does not change.
+            Error::Client(ClientError::Failed { code, .. }) => matches!(
+                code,
+                ErrorCode::Unauthenticated
+                    | ErrorCode::PermissionDenied
+                    | ErrorCode::InvalidArgument
+                    | ErrorCode::NotFound
+                    | ErrorCode::AlreadyExists
+                    | ErrorCode::FailedPrecondition
+                    | ErrorCode::OutOfRange
+                    | ErrorCode::Unimplemented
+            ),
+
             // Client 4xx errors are permanent (except 429)
             Error::Client(ClientError::ServerError { status, .. }) => {
                 *status >= 400 && *status < 500 && *status != 429
             }
 
             _ => false,
+        }
+    }
+
+    /// This error with `context` in front of its message, keeping what it is,
+    /// for a client call's error. Errors that carry no message of their own
+    /// are left as they are.
+    pub(crate) fn with_call_context(self, context: &str) -> Self {
+        match self {
+            Error::Client(ClientError::Failed {
+                code,
+                message,
+                retryable,
+            }) => Error::Client(ClientError::Failed {
+                code,
+                message: format!("{context}: {message}"),
+                retryable,
+            }),
+            Error::Client(ClientError::ConnectionFailed { url, reason }) => {
+                Error::Client(ClientError::ConnectionFailed {
+                    url,
+                    reason: format!("{context}: {reason}"),
+                })
+            }
+            Error::Client(ClientError::AuthenticationFailed(m)) => {
+                Error::Client(ClientError::AuthenticationFailed(format!("{context}: {m}")))
+            }
+            Error::Client(ClientError::AuthorizationFailed(m)) => {
+                Error::Client(ClientError::AuthorizationFailed(format!("{context}: {m}")))
+            }
+            other => other,
         }
     }
 
@@ -1181,6 +1320,9 @@ impl Error {
                 WorkflowError::Canceled => ErrorCode::WorkflowCanceled,
                 WorkflowError::Timeout { .. } => ErrorCode::WorkflowTimeout,
                 WorkflowError::Panic(_) => ErrorCode::WorkflowFailed,
+                WorkflowError::ExecutionFailed(_) => ErrorCode::WorkflowExecutionFailed,
+                WorkflowError::Terminated(_) => ErrorCode::WorkflowTerminated,
+                WorkflowError::TimedOut(_) => ErrorCode::WorkflowTimeout,
                 WorkflowError::NonDeterministic(_) => ErrorCode::WorkflowNonDeterministic,
                 WorkflowError::EventError { .. } => ErrorCode::WorkflowFailed,
                 WorkflowError::QueryError { .. } => ErrorCode::WorkflowFailed,
@@ -1209,14 +1351,15 @@ impl Error {
             },
             Error::Client(c) => match c {
                 ClientError::ConnectionFailed { .. } => ErrorCode::ConnectionFailed,
+                ClientError::Failed { code, .. } => *code,
                 ClientError::RequestFailed(_) => ErrorCode::ServerError,
-                ClientError::Timeout { .. } => ErrorCode::RequestTimeout,
-                ClientError::InvalidUrl(_) => ErrorCode::InvalidRequest,
-                ClientError::AuthenticationFailed(_) => ErrorCode::AuthenticationFailed,
-                ClientError::AuthorizationFailed(_) => ErrorCode::AuthorizationFailed,
+                ClientError::Timeout { .. } => ErrorCode::Timeout,
+                ClientError::InvalidUrl(_) => ErrorCode::InvalidArgument,
+                ClientError::AuthenticationFailed(_) => ErrorCode::Unauthenticated,
+                ClientError::AuthorizationFailed(_) => ErrorCode::PermissionDenied,
                 ClientError::WorkflowNotFound { .. } => ErrorCode::WorkflowNotFound,
                 ClientError::WorkflowAlreadyExists { .. } => ErrorCode::WorkflowAlreadyExists,
-                ClientError::InvalidInput(_) => ErrorCode::InvalidRequest,
+                ClientError::InvalidInput(_) => ErrorCode::InvalidArgument,
                 ClientError::InvalidResponse(_) => ErrorCode::ServerError,
                 ClientError::ServerError { .. } => ErrorCode::ServerError,
                 ClientError::Serialization(_) => ErrorCode::SerializationError,
@@ -1271,6 +1414,9 @@ impl Error {
             Error::Workflow(WorkflowError::TaskFailed { .. }) => Severity::Medium,
             Error::Workflow(WorkflowError::ChildWorkflowFailed { .. }) => Severity::Medium,
             Error::Workflow(WorkflowError::Timeout { .. }) => Severity::Medium,
+            Error::Workflow(WorkflowError::TimedOut(_)) => Severity::Medium,
+            Error::Workflow(WorkflowError::ExecutionFailed(_)) => Severity::Medium,
+            Error::Client(ClientError::Failed { .. }) => Severity::Medium,
             Error::Task(TaskError::ExecutionFailed(_)) => Severity::Medium,
             Error::Task(TaskError::Timeout { .. }) => Severity::Medium,
             Error::Task(TaskError::HeartbeatFailed(_)) => Severity::Medium,
@@ -1284,6 +1430,7 @@ impl Error {
 
             // Low: expected or informational
             Error::Workflow(WorkflowError::Canceled) => Severity::Low,
+            Error::Workflow(WorkflowError::Terminated(_)) => Severity::Low,
             Error::Workflow(WorkflowError::Suspended { .. }) => Severity::Low,
             Error::Workflow(WorkflowError::NotFound { .. }) => Severity::Low,
             Error::Task(TaskError::Canceled) => Severity::Low,
@@ -1996,18 +2143,69 @@ mod typed_client_error_tests {
         }
     }
 
-    /// The caller sees an HTTP status, not a raw gRPC ordinal that looks like
-    /// an HTTP code and is not one.
+    /// A refused call carries sdk-core's code, spelled as in Go and Java.
     #[test]
-    fn grpc_status_is_translated_for_the_caller() {
-        let err: Error = CoreError::Status(orcher_sdk_core::error::Status::new(
-            orcher_sdk_core::error::Code::NotFound,
-            "missing",
-        ))
-        .into();
-        match err {
-            Error::Client(ClientError::ServerError { status, .. }) => assert_eq!(status, 404),
-            other => panic!("expected ServerError, got {other:?}"),
+    fn a_refused_call_has_the_cores_code() {
+        use orcher_sdk_core::error::{Code, Status};
+        for (code, expected, permanent) in [
+            (Code::Unauthenticated, "UNAUTHENTICATED", true),
+            (Code::PermissionDenied, "PERMISSION_DENIED", true),
+            (Code::InvalidArgument, "INVALID_ARGUMENT", true),
+            (Code::NotFound, "NOT_FOUND", true),
+            (Code::Unavailable, "UNAVAILABLE", false),
+            (Code::ResourceExhausted, "RESOURCE_EXHAUSTED", false),
+        ] {
+            let err: Error = CoreError::Status(Status::new(code, "nope")).into();
+            assert_eq!(err.code().to_string(), expected, "{code:?}");
+            assert_eq!(err.is_permanent(), permanent, "{code:?}");
         }
+    }
+
+    /// A run that ended without a result says how it ended, and none of those
+    /// endings is worth calling again for.
+    #[test]
+    fn a_result_error_says_how_the_run_ended() {
+        use orcher_sdk_core::types::WorkflowStatus;
+        for (status, code) in [
+            (WorkflowStatus::Failed, "WORKFLOW_EXECUTION_FAILED"),
+            (WorkflowStatus::Cancelled, "WORKFLOW_CANCELED"),
+            (WorkflowStatus::Terminated, "WORKFLOW_TERMINATED"),
+            (WorkflowStatus::TimedOut, "WORKFLOW_TIMEOUT"),
+        ] {
+            let err: Error = CoreError::workflow_ended(status, "ended").into();
+            assert_eq!(err.code().to_string(), code, "{status:?}");
+            assert!(!err.is_retryable(), "{status:?} was retryable");
+        }
+        let err: Error = CoreError::workflow_ended(WorkflowStatus::Cancelled, "x").into();
+        assert!(matches!(err, Error::Workflow(WorkflowError::Canceled)));
+    }
+
+    /// An unreachable engine is retryable and says so by its code.
+    #[test]
+    fn an_unreachable_engine_is_retryable() {
+        let err: Error = CoreError::Connection("refused".into()).into();
+        let err = err.with_call_context("Failed to start workflow");
+        assert_eq!(err.code(), ErrorCode::ConnectionFailed);
+        assert!(err.is_retryable());
+        assert!(err
+            .to_string()
+            .contains("Failed to start workflow: refused"));
+    }
+
+    /// Context added for people does not hide what the error is.
+    #[test]
+    fn context_keeps_the_wrapped_errors_code() {
+        let err: Error = CoreError::Status(orcher_sdk_core::error::Status::new(
+            orcher_sdk_core::error::Code::PermissionDenied,
+            "missing scope",
+        ))
+        .context("starting checkout")
+        .into();
+        assert_eq!(err.code(), ErrorCode::PermissionDenied);
+        assert!(!err.is_retryable());
+        assert!(
+            err.to_string().contains("starting checkout: missing scope"),
+            "{err}"
+        );
     }
 }

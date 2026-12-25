@@ -13,6 +13,28 @@ what to use in place of anything deprecated.
 - It is removed only in a major release. Before 1.0 that means a release that
   says so here; nothing deprecated is removed in 0.x without one.
 
+## 0.20.0
+
+Client errors now carry the same codes as the Go and Java SDKs, taken from
+sdk-core, and say whether trying again could help in the same way.
+
+| Before | Now |
+|---|---|
+| A cancelled run's `handle.result()`: `WorkflowError::Panic`, code `WORKFLOW_FAILED` | `WorkflowError::Canceled`, code `WORKFLOW_CANCELED` |
+| A terminated run: `WorkflowError::Panic` | `WorkflowError::Terminated`, code `WORKFLOW_TERMINATED` |
+| A run that timed out: `WorkflowError::Panic` | `WorkflowError::TimedOut`, code `WORKFLOW_TIMEOUT` |
+| A failed run: `WorkflowError::Panic`, code `WORKFLOW_FAILED` | `WorkflowError::ExecutionFailed`, code `WORKFLOW_EXECUTION_FAILED` |
+| A call the engine refused: `ClientError::RequestFailed` or `ClientError::ServerError`, code `SERVER_ERROR`, always retryable | `ClientError::Failed { code, message, retryable }`, with codes such as `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `NOT_FOUND` and `UNAVAILABLE` |
+| An engine that can't be reached on start: `ClientError::RequestFailed` | `ClientError::Failed`, code `UNAVAILABLE`, retryable, as in Go and Java |
+| `ClientError::AuthenticationFailed` and `AuthorizationFailed`: codes `AUTHENTICATION_FAILED` and `AUTHORIZATION_FAILED` | The same variants, codes `UNAUTHENTICATED` and `PERMISSION_DENIED` |
+| `ClientError::Timeout`: code `REQUEST_TIMEOUT` | Code `TIMEOUT` |
+| Input that can't be serialized: `ClientError::RequestFailed`, retryable | `Error::Serialization`, not retryable |
+| An sdk-core error with added context: `Error::Other` | The error it wraps, with the context in its message |
+
+If you match on these variants or codes, update the match. `is_retryable()`
+is now false for refused keys, missing scopes, invalid arguments, taken ids and
+runs that ended, and true for an unreachable or unavailable engine.
+
 ## 0.19.0
 
 The Rust SDK now uses the names the other Orcher SDKs use. Each old name still
