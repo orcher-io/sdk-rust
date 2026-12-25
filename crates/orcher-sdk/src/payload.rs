@@ -815,7 +815,7 @@ mod tests {
             format!(r#"{{"card":1,"kind":"Plain","notes":{{"{SECRET}":"x"}}}}"#),
             format!(r#"{{"card":1,"kind":"Plain","notes":{{}},"{SECRET}":1}}"#),
             format!(r#"{{"card":1,"kind":"Plain","notes":{{}}}} {SECRET}"#),
-            format!(r#"{SECRET}"#),
+            SECRET.to_string(),
             format!(r#"{{"card":1,"kind":"Plain","notes":{{"{SECRET}"#),
         ]
     }
