@@ -1107,7 +1107,7 @@ impl WorkflowContext {
             return serde_json::from_slice(&result_bytes).map_err(|e| {
                 Error::Serialization(format!(
                     "Failed to deserialize child workflow result: {}",
-                    e
+                    crate::payload::read_failure::<O>(&e)
                 ))
             });
         }
@@ -1247,7 +1247,10 @@ impl WorkflowContext {
         match state.workflow_state.get(key) {
             Some(value_bytes) => {
                 let value: T = serde_json::from_slice(value_bytes).map_err(|e| {
-                    Error::Serialization(format!("Failed to deserialize state value: {}", e))
+                    Error::Serialization(format!(
+                        "Failed to deserialize state value: {}",
+                        crate::payload::read_failure::<T>(&e)
+                    ))
                 })?;
                 Ok(Some(value))
             }
@@ -1348,7 +1351,8 @@ impl WorkflowContext {
         let event: T = serde_json::from_slice(&event_bytes).map_err(|e| {
             Error::Serialization(format!(
                 "Failed to deserialize event '{}': {}",
-                event_name, e
+                event_name,
+                crate::payload::read_failure::<T>(&e)
             ))
         })?;
         tracing::debug!(
@@ -1542,7 +1546,8 @@ impl WorkflowContext {
             let event: T = serde_json::from_slice(&event_bytes).map_err(|e| {
                 Error::Serialization(format!(
                     "Failed to deserialize event '{}': {}",
-                    event_name, e
+                    event_name,
+                    crate::payload::read_failure::<T>(&e)
                 ))
             })?;
 
@@ -1647,7 +1652,10 @@ impl WorkflowContext {
                 let args: A = serde_json::from_slice(args).map_err(|e| {
                     Error::Workflow(crate::error::WorkflowError::QueryError {
                         query: name.clone(),
-                        reason: format!("invalid query arguments: {e}"),
+                        reason: format!(
+                            "invalid query arguments: {}",
+                            crate::payload::read_failure::<A>(&e)
+                        ),
                     })
                 })?;
                 encode_query_result(&name, &handler(args))
@@ -1889,7 +1897,7 @@ impl WorkflowContext {
                     return Box::pin(async move {
                         Err(Error::Other(format!(
                             "Failed to deserialize update args: {}",
-                            e
+                            crate::payload::read_failure::<I>(&e)
                         )))
                     }) as UpdateFuture;
                 }

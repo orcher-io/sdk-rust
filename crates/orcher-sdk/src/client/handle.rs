@@ -127,7 +127,7 @@ impl WorkflowHandle {
         let result: T = serde_json::from_slice(&result_bytes).map_err(|e| {
             Error::Client(crate::error::ClientError::Deserialization(format!(
                 "Failed to deserialize workflow result: {}",
-                e
+                crate::payload::read_failure::<T>(&e)
             )))
         })?;
 

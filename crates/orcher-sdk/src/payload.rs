@@ -66,6 +66,70 @@ use std::collections::HashMap;
 
 pub use orcher_sdk_core::payload::Payload;
 
+/// Why JSON could not be read as `T`, by the type and the place in the text
+/// alone.
+///
+/// serde_json's own messages can repeat what they read: a string where a
+/// number belongs, an unknown variant or field. Error messages must not
+/// repeat the value, so the full message is only logged at debug level.
+pub(crate) fn read_failure<T: ?Sized>(error: &serde_json::Error) -> ReadFailure {
+    ReadFailure::new(Some(std::any::type_name::<T>()), error)
+}
+
+/// What [`read_failure`] gives: displays as, for example, "the JSON doesn't
+/// fit `my_app::Order` at line 1, column 10".
+#[derive(Debug, Clone)]
+pub(crate) struct ReadFailure {
+    category: serde_json::error::Category,
+    type_name: Option<&'static str>,
+    line: usize,
+    column: usize,
+}
+
+impl ReadFailure {
+    pub(crate) fn new(type_name: Option<&'static str>, error: &serde_json::Error) -> Self {
+        tracing::debug!(
+            target: "orcher_sdk::payload",
+            type_name = type_name.unwrap_or("a value"),
+            error = %error,
+            "JSON could not be read"
+        );
+        Self {
+            category: error.classify(),
+            type_name,
+            line: error.line(),
+            column: error.column(),
+        }
+    }
+}
+
+impl std::fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use serde_json::error::Category;
+        match self.category {
+            Category::Syntax => f.write_str("the text is not valid JSON")?,
+            Category::Eof => f.write_str("the JSON ends too early")?,
+            Category::Io => f.write_str("the JSON could not be read")?,
+            Category::Data => match self.type_name {
+                Some(name) => write!(f, "the JSON doesn't fit `{name}`")?,
+                None => f.write_str("the JSON doesn't fit the type it is read as")?,
+            },
+        }
+        // serde_json counts from 1; 0 means the error came from no text.
+        if self.line > 0 {
+            write!(f, " at line {}, column {}", self.line, self.column)?;
+        }
+        Ok(())
+    }
+}
+
+/// Why bincode could not read `T`. Its messages can repeat values too.
+fn bincode_read_failure<T: ?Sized>(error: &bincode::Error) -> Error {
+    let name = std::any::type_name::<T>();
+    tracing::debug!(target: "orcher_sdk::payload", type_name = name, error = %error, "bincode could not be read");
+    Error::Serialization(format!("the bytes don't decode as `{name}` with bincode"))
+}
+
 /// The codecs a client and a worker apply to every payload: gzip
 /// compression, AES-256-GCM encryption, and a chain of the two.
 ///
@@ -212,7 +276,8 @@ where
     }
 
     fn decode(bytes: &[u8]) -> Result<Self> {
-        serde_json::from_slice(bytes).map_err(|e| Error::Serialization(e.to_string()))
+        serde_json::from_slice(bytes)
+            .map_err(|e| Error::Serialization(read_failure::<Self>(&e).to_string()))
     }
 
     fn to_payload(&self) -> Result<Payload> {
@@ -220,9 +285,9 @@ where
     }
 
     fn from_payload(payload: &Payload) -> Result<Self> {
-        payload
-            .to_json()
-            .map_err(|e| Error::Serialization(e.to_string()))
+        // Not `Payload::to_json`, whose error repeats serde_json's message.
+        serde_json::from_slice(&payload.data)
+            .map_err(|e| Error::Serialization(read_failure::<Self>(&e).to_string()))
     }
 }
 
@@ -325,7 +390,8 @@ pub fn to_json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 /// assert_eq!(data.value, 42);
 /// ```
 pub fn from_json_bytes<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T> {
-    serde_json::from_slice(bytes).map_err(|e| Error::Serialization(e.to_string()))
+    serde_json::from_slice(bytes)
+        .map_err(|e| Error::Serialization(read_failure::<T>(&e).to_string()))
 }
 
 /// Serializes a value to a pretty-printed JSON string, for logging and debugging.
@@ -375,7 +441,7 @@ pub fn to_json_string<T: Serialize>(value: &T) -> Result<String> {
 /// assert_eq!(data.value, 42);
 /// ```
 pub fn from_json_string<T: for<'de> Deserialize<'de>>(json: &str) -> Result<T> {
-    serde_json::from_str(json).map_err(|e| Error::Serialization(e.to_string()))
+    serde_json::from_str(json).map_err(|e| Error::Serialization(read_failure::<T>(&e).to_string()))
 }
 
 /// Serializes a value to bincode bytes.
@@ -427,7 +493,7 @@ pub fn to_binary_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 /// assert_eq!(data.value, 42);
 /// ```
 pub fn from_binary_bytes<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T> {
-    bincode::deserialize(bytes).map_err(|e| Error::Serialization(e.to_string()))
+    bincode::deserialize(bytes).map_err(|e| bincode_read_failure::<T>(&e))
 }
 
 /// Encodes a value as a bincode [`Payload`].
@@ -723,6 +789,77 @@ impl Default for PayloadBuilder {
 mod tests {
     use super::*;
     use serde::{Deserialize, Serialize};
+
+    /// A value that must never appear in an error message.
+    const SECRET: &str = "4111-SECRET-1111";
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Order {
+        card: u64,
+        kind: Kind,
+        notes: HashMap<String, u8>,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    enum Kind {
+        Plain,
+    }
+
+    /// Texts that can't be read as an [`Order`], each holding the secret in
+    /// a place serde_json's message would repeat it.
+    fn unreadable_orders() -> Vec<String> {
+        vec![
+            format!(r#"{{"card":"{SECRET}","kind":"Plain","notes":{{}}}}"#),
+            format!(r#"{{"card":1,"kind":"{SECRET}","notes":{{}}}}"#),
+            format!(r#"{{"card":1,"kind":"Plain","notes":{{"{SECRET}":"x"}}}}"#),
+            format!(r#"{{"card":1,"kind":"Plain","notes":{{}},"{SECRET}":1}}"#),
+            format!(r#"{{"card":1,"kind":"Plain","notes":{{}}}} {SECRET}"#),
+            format!(r#"{SECRET}"#),
+            format!(r#"{{"card":1,"kind":"Plain","notes":{{"{SECRET}"#),
+        ]
+    }
+
+    fn assert_no_secret(error: &Error) {
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains("SECRET"), "an error repeats the value: {text}");
+    }
+
+    #[test]
+    fn a_failure_to_read_never_repeats_the_value() {
+        for text in unreadable_orders() {
+            let payload = Payload {
+                data: text.clone().into_bytes(),
+                ..Payload::default()
+            };
+            let errors = [
+                from_json_bytes::<Order>(text.as_bytes()).unwrap_err(),
+                from_json_string::<Order>(&text).unwrap_err(),
+                <Order as PayloadCodec>::decode(text.as_bytes()).unwrap_err(),
+                <Order as PayloadCodec>::from_payload(&payload).unwrap_err(),
+                Error::from(serde_json::from_str::<Order>(&text).unwrap_err()),
+            ];
+            for error in &errors {
+                assert_no_secret(error);
+            }
+        }
+        let value = serde_json::json!({ "card": SECRET });
+        assert_no_secret(&Error::from(serde_json::from_value::<Order>(value).unwrap_err()));
+        let bytes = bincode::serialize(&(SECRET.to_string(), 1u8)).unwrap();
+        assert_no_secret(&from_binary_bytes::<(String, String, u64)>(&bytes).unwrap_err());
+    }
+
+    #[test]
+    fn a_failure_to_read_names_the_type_and_the_place() {
+        let text = format!(r#"{{"card":"{SECRET}"}}"#);
+        let message = from_json_bytes::<Order>(text.as_bytes()).unwrap_err().to_string();
+        assert!(message.contains("Order"), "{message}");
+        assert!(message.contains("line 1, column"), "{message}");
+        let message = from_json_bytes::<Order>(b"{\"card\"").unwrap_err().to_string();
+        assert!(message.contains("ends too early"), "{message}");
+        let message = from_json_bytes::<Order>(b"[}").unwrap_err().to_string();
+        assert!(message.contains("not valid JSON"), "{message}");
+    }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct TestData {

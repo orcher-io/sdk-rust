@@ -201,7 +201,7 @@ impl ChildWorkflowHandle {
         serde_json::from_slice(&result_bytes).map_err(|e| {
             Error::Serialization(format!(
                 "Failed to deserialize child workflow result: {}",
-                e
+                crate::payload::read_failure::<O>(&e)
             ))
         })
     }

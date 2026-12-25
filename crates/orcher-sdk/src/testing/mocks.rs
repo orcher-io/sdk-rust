@@ -128,8 +128,12 @@ impl TaskMock {
             }
         };
 
-        let result: O = serde_json::from_slice(&result_bytes)
-            .map_err(|e| Error::Serialization(format!("Failed to deserialize result: {}", e)))?;
+        let result: O = serde_json::from_slice(&result_bytes).map_err(|e| {
+            Error::Serialization(format!(
+                "Failed to deserialize result: {}",
+                crate::payload::read_failure::<O>(&e)
+            ))
+        })?;
 
         Ok(result)
     }

@@ -1011,9 +1011,21 @@ impl From<orcher_sdk_core::error::Error> for Error {
     }
 }
 
+// serde_json's message can repeat the value it read, so only its kind and
+// place are kept: see `payload::read_failure`.
 impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
-        Error::Serialization(err.to_string())
+        if err.line() == 0 && err.is_data() {
+            // Most likely a value that can't be written, whose message names
+            // the value's type, not its contents ("key must be a string").
+            // Reading a `serde_json::Value` lands here too, so the message
+            // is still left out.
+            tracing::debug!(target: "orcher_sdk::payload", error = %err, "JSON error");
+            return Error::Serialization(
+                "a value can't be written as JSON, or doesn't fit the type it is read as".into(),
+            );
+        }
+        Error::Serialization(crate::payload::ReadFailure::new(None, &err).to_string())
     }
 }
 

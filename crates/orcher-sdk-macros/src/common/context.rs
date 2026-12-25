@@ -65,7 +65,9 @@ pub fn generate_task_context_wrapper(
                 let input_type = &pat_type.ty;
                 quote! {
                     let input: #input_type = ::orcher_sdk::__private::serde_json::from_value(input_json)
-                        .map_err(|e| Box::new(e) as Box<dyn ::std::error::Error + Send + Sync>)?;
+                        .map_err(|e| Box::<dyn ::std::error::Error + Send + Sync>::from(
+                            ::orcher_sdk::__private::read_failure::<#input_type>(&e)
+                        ))?;
                 }
             } else {
                 quote! {
@@ -87,7 +89,9 @@ pub fn generate_task_context_wrapper(
                                     input_json.get(#param_name_str)
                                         .ok_or_else(|| format!("Missing parameter: {}", #param_name_str))?
                                         .clone()
-                                ).map_err(|e| Box::new(e) as Box<dyn ::std::error::Error + Send + Sync>)?;
+                                ).map_err(|e| Box::<dyn ::std::error::Error + Send + Sync>::from(
+                                    ::orcher_sdk::__private::read_failure::<#param_type>(&e)
+                                ))?;
                             });
                         }
                     }
@@ -189,7 +193,9 @@ pub fn generate_legacy_wrapper(
                 let input_type = &pat_type.ty;
                 quote! {
                     let input: #input_type = ::orcher_sdk::__private::serde_json::from_value(input_json)
-                        .map_err(|e| Box::new(e) as Box<dyn ::std::error::Error + Send + Sync>)?;
+                        .map_err(|e| Box::<dyn ::std::error::Error + Send + Sync>::from(
+                            ::orcher_sdk::__private::read_failure::<#input_type>(&e)
+                        ))?;
                 }
             } else {
                 quote! {}
@@ -208,7 +214,9 @@ pub fn generate_legacy_wrapper(
                                     input_json.get(#param_name_str)
                                         .ok_or_else(|| format!("Missing parameter: {}", #param_name_str))?
                                         .clone()
-                                ).map_err(|e| Box::new(e) as Box<dyn ::std::error::Error + Send + Sync>)?;
+                                ).map_err(|e| Box::<dyn ::std::error::Error + Send + Sync>::from(
+                                    ::orcher_sdk::__private::read_failure::<#param_type>(&e)
+                                ))?;
                             });
                         }
                     }

@@ -436,7 +436,8 @@ where
                 let output: O = serde_json::from_slice(&result_bytes).map_err(|e| {
                     Error::Serialization(format!(
                         "Failed to deserialize closure result for '{}': {}",
-                        step_name, e
+                        step_name,
+                        crate::payload::read_failure::<O>(&e)
                     ))
                 })?;
 
@@ -661,7 +662,7 @@ pub(crate) fn decode_task_result<O: DeserializeOwned>(
         Error::Serialization(format!(
             "Failed to deserialize task result for '{}': {} (result length: {})",
             task_type,
-            e,
+            crate::payload::read_failure::<O>(&e),
             result_bytes.len()
         ))
     })

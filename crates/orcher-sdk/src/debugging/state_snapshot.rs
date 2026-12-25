@@ -115,7 +115,10 @@ impl StateSnapshot {
         match self.state.get(key) {
             Some(value_bytes) => {
                 let value: T = serde_json::from_slice(value_bytes).map_err(|e| {
-                    Error::Serialization(format!("Failed to deserialize value: {}", e))
+                    Error::Serialization(format!(
+                        "Failed to deserialize value: {}",
+                        crate::payload::read_failure::<T>(&e)
+                    ))
                 })?;
                 Ok(Some(value))
             }
