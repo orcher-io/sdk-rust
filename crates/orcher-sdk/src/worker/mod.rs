@@ -202,7 +202,8 @@ pub struct WorkerConfig {
     /// Maximum concurrent actor operation executions (default: 100)
     pub max_concurrent_actor_operations: usize,
 
-    /// Interval between polls for work (default: 100 ms).
+    /// Has no effect: the worker holds long polls open.
+    #[deprecated(since = "0.19.0", note = "has no effect: workers hold long polls open")]
     pub poll_interval: Duration,
 
     /// Interval of the worker and actor registration heartbeats (default: 10 seconds).
@@ -263,6 +264,10 @@ pub struct WorkerConfig {
     /// `TaskFailed`.
     pub max_sessions: usize,
 
+    /// How long a stopping worker lets the work it is running finish before
+    /// handing what is left back to the engine (default: 30 seconds).
+    pub shutdown_grace_time: Duration,
+
     /// How many runs' workflow code the worker keeps suspended between
     /// activations ("live runs"; default: the `ORCHER_MAX_LIVE_RUNS`
     /// environment variable, else 0, none).
@@ -293,6 +298,7 @@ pub struct WorkerConfig {
 }
 
 impl Default for WorkerConfig {
+    #[allow(deprecated)]
     fn default() -> Self {
         let identity = format!("orcher-rust-{}", uuid::Uuid::new_v4());
         Self {
@@ -320,6 +326,7 @@ impl Default for WorkerConfig {
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
             max_sessions: 10,
+            shutdown_grace_time: Duration::from_secs(30),
             max_live_runs: live_runs::max_live_runs_from_env(),
             pressure_limits: PressureLimits::new(),
             transport: Transport::default(),
@@ -352,7 +359,6 @@ impl std::fmt::Debug for WorkerConfig {
                 "max_concurrent_actor_operations",
                 &self.max_concurrent_actor_operations,
             )
-            .field("poll_interval", &self.poll_interval)
             .field("heartbeat_interval", &self.heartbeat_interval)
             .field("organization_id", &self.organization_id)
             .field("tls", &self.tls)
@@ -369,6 +375,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("max_live_runs", &self.max_live_runs)
             .field("pressure_limits", &self.pressure_limits)
             .field("transport", &self.transport)
+            .field("shutdown_grace_time", &self.shutdown_grace_time)
             .finish()
     }
 }
@@ -524,6 +531,7 @@ impl Worker {
             )
             .with_heartbeat_interval(c.heartbeat_interval)
             .with_max_sessions(c.max_sessions)
+            .with_shutdown_grace(c.shutdown_grace_time)
             .with_live_runs(c.max_live_runs)
             .with_sdk("rust", env!("CARGO_PKG_VERSION"))
             // A workflow failure is marked non-retryable only when the

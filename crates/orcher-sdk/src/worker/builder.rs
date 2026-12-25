@@ -173,16 +173,10 @@ impl WorkerBuilder {
         self
     }
 
-    /// Sets the interval between polls for work (default: 100 ms).
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// # use orcher_sdk::prelude::*;
-    /// # use std::time::Duration;
-    /// let builder = WorkerBuilder::new()
-    ///     .poll_interval(Duration::from_millis(200));
-    /// ```
+    /// Has no effect: the worker holds long polls open, so there is no
+    /// interval between them. Kept so existing code builds.
+    #[deprecated(since = "0.19.0", note = "has no effect: workers hold long polls open")]
+    #[allow(deprecated)]
     pub fn poll_interval(mut self, interval: Duration) -> Self {
         self.config.poll_interval = interval;
         self
@@ -254,6 +248,21 @@ impl WorkerBuilder {
     /// ```
     pub fn max_sessions(mut self, max: usize) -> Self {
         self.config.max_sessions = max;
+        self
+    }
+
+    /// How long a stopping worker lets the work it is running finish before
+    /// handing what is left back to the engine for another worker (default:
+    /// 30 seconds, as in every SDK). Tasks still running then are asked to
+    /// cancel.
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// # use std::time::Duration;
+    /// let builder = WorkerBuilder::new().shutdown_grace_time(Duration::from_secs(60));
+    /// ```
+    pub fn shutdown_grace_time(mut self, grace: Duration) -> Self {
+        self.config.shutdown_grace_time = grace;
         self
     }
 
@@ -667,7 +676,7 @@ mod tests {
             .identity("test-service")
             .max_concurrent_workflows(50)
             .max_concurrent_tasks(100)
-            .poll_interval(Duration::from_millis(200));
+            .shutdown_grace_time(Duration::from_secs(60));
 
         assert_eq!(builder.config.server_url, "http://test:1234");
         assert_eq!(builder.config.namespace, "test-ns");
@@ -675,7 +684,11 @@ mod tests {
         assert_eq!(builder.config.identity, "test-service");
         assert_eq!(builder.config.max_concurrent_workflows, 50);
         assert_eq!(builder.config.max_concurrent_tasks, 100);
-        assert_eq!(builder.config.poll_interval, Duration::from_millis(200));
+        assert_eq!(builder.config.shutdown_grace_time, Duration::from_secs(60));
+        assert_eq!(
+            WorkerBuilder::new().config.shutdown_grace_time,
+            Duration::from_secs(30)
+        );
     }
 
     #[tokio::test]
