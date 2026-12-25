@@ -822,7 +822,10 @@ mod tests {
 
     fn assert_no_secret(error: &Error) {
         let text = format!("{error} {error:?}");
-        assert!(!text.contains("SECRET"), "an error repeats the value: {text}");
+        assert!(
+            !text.contains("SECRET"),
+            "an error repeats the value: {text}"
+        );
     }
 
     #[test]
@@ -844,7 +847,9 @@ mod tests {
             }
         }
         let value = serde_json::json!({ "card": SECRET });
-        assert_no_secret(&Error::from(serde_json::from_value::<Order>(value).unwrap_err()));
+        assert_no_secret(&Error::from(
+            serde_json::from_value::<Order>(value).unwrap_err(),
+        ));
         let bytes = bincode::serialize(&(SECRET.to_string(), 1u8)).unwrap();
         assert_no_secret(&from_binary_bytes::<(String, String, u64)>(&bytes).unwrap_err());
     }
@@ -852,10 +857,14 @@ mod tests {
     #[test]
     fn a_failure_to_read_names_the_type_and_the_place() {
         let text = format!(r#"{{"card":"{SECRET}"}}"#);
-        let message = from_json_bytes::<Order>(text.as_bytes()).unwrap_err().to_string();
+        let message = from_json_bytes::<Order>(text.as_bytes())
+            .unwrap_err()
+            .to_string();
         assert!(message.contains("Order"), "{message}");
         assert!(message.contains("line 1, column"), "{message}");
-        let message = from_json_bytes::<Order>(b"{\"card\"").unwrap_err().to_string();
+        let message = from_json_bytes::<Order>(b"{\"card\"")
+            .unwrap_err()
+            .to_string();
         assert!(message.contains("ends too early"), "{message}");
         let message = from_json_bytes::<Order>(b"[}").unwrap_err().to_string();
         assert!(message.contains("not valid JSON"), "{message}");
