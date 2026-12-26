@@ -449,7 +449,7 @@ mod tests {
             namespace: "test".to_string(),
             task_queue: "test-queue".to_string(),
         };
-        WorkflowContext::new(execution, false, "1.0.0".to_string())
+        WorkflowContext::new(execution, false)
     }
 
     #[test]

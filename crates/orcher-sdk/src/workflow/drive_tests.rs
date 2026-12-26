@@ -23,7 +23,6 @@ fn context() -> WorkflowContext {
             task_queue: "orders".to_string(),
         },
         false,
-        "1.0.0".to_string(),
     )
 }
 

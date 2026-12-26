@@ -312,7 +312,7 @@ mod tests {
             namespace: "default".to_string(),
             task_queue: "test-queue".to_string(),
         };
-        let ctx = WorkflowContext::new(execution, false, "1.0".to_string());
+        let ctx = WorkflowContext::new(execution, false);
         let handle = ChildWorkflowHandle::new(
             child_id.to_string(),
             "run-456".to_string(),

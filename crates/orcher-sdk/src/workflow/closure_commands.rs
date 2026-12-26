@@ -48,7 +48,7 @@
 //! # async fn main() -> Result<()> {
 //! # let execution = orcher_sdk::workflow::WorkflowExecution::new(
 //! #     "wf-1".into(), "run-1".into(), "example".into(), "default".into(), "queue".into());
-//! # let ctx = WorkflowContext::new(execution, false, "1.0.0".into());
+//! # let ctx = WorkflowContext::new(execution, false);
 //! # execute_workflow(ctx).await?;
 //! # Ok(())
 //! # }

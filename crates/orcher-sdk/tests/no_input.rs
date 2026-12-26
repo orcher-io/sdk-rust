@@ -25,7 +25,7 @@ fn context() -> WorkflowContext {
         "default".to_string(),
         "q".to_string(),
     );
-    WorkflowContext::new(execution, false, "1".to_string())
+    WorkflowContext::new(execution, false)
 }
 
 #[tokio::test]

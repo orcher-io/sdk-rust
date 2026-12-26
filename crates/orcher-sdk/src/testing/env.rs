@@ -554,7 +554,7 @@ impl TestEnv {
             workflows.get(workflow_type).cloned()
         };
 
-        let ctx = WorkflowContext::new(execution.clone(), false, "1.0.0".to_string());
+        let ctx = WorkflowContext::new(execution.clone(), false);
 
         if self.capture_snapshots {
             let snapshot = StateSnapshot::capture_with_label(&ctx, "initial");
