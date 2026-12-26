@@ -393,10 +393,7 @@ impl ContextState {
     /// result comes in the run's order of outcomes, if known. A result that comes
     /// before the request is received; one with no known place is too, since it exists.
     pub(crate) fn take_cancellation(&mut self, result: Option<Option<u64>>) -> bool {
-        if !self.cancel_requested
-            || self.cancel_delivered
-            || !self.handed(self.cancel_requested_order)
-        {
+        if !self.cancel_requested || self.cancel_delivered {
             return false;
         }
         let received_first = match (result, self.cancel_requested_order) {
@@ -477,9 +474,14 @@ impl ContextState {
 
     /// The result of the wait under `key`, as
     /// [`take_cancellation`](Self::take_cancellation) takes it.
+    ///
+    /// It goes by every result the journal holds, handed to the code or not:
+    /// which of a result and the request came first is decided by their
+    /// places in the order alone.
     pub(crate) fn result_seen(&self, key: &str) -> Option<Option<u64>> {
-        self.awaited(key)
-            .map(|_| self.resolved_order.get(key).copied())
+        self.pending_task_results
+            .contains_key(key)
+            .then(|| self.resolved_order.get(key).copied())
     }
 
     /// The workflow received what was journaled under `key`: its clock moves
@@ -1106,7 +1108,7 @@ impl WorkflowContext {
         self.reach_step(StepKind::Timer, &timer_id, Called::Timer(duration));
         let fired = {
             let state = self.state.lock().unwrap();
-            state.timer_fired(&timer_id).then(|| {
+            state.fired_timers.contains_key(&timer_id).then(|| {
                 state
                     .resolved_order
                     .get(&format!("timer:{}", timer_id))
@@ -1140,14 +1142,16 @@ impl WorkflowContext {
         let key = format!("timer:{}", timer_id);
         loop {
             self.park(reason.clone(), vec![timer_id.clone()]).await?;
-            let fired = {
+            let (fired, handed) = {
                 let state = self.state.lock().unwrap();
-                state
-                    .timer_fired(&timer_id)
-                    .then(|| state.resolved_order.get(&key).copied())
+                let fired = state
+                    .fired_timers
+                    .contains_key(&timer_id)
+                    .then(|| state.resolved_order.get(&key).copied());
+                (fired, state.timer_fired(&timer_id))
             };
             self.cancellation_at(fired)?;
-            if fired.is_some() {
+            if handed {
                 self.state.lock().unwrap().observe(&key);
                 return Ok(());
             }
@@ -1479,7 +1483,9 @@ impl WorkflowContext {
         let next = {
             let state = self.state.lock().unwrap();
             state
-                .handed_event(event_name)
+                .event_buffer
+                .get(event_name)
+                .and_then(|events| events.front())
                 .map(|(order, _, _)| order.map(|order| order as u64))
         };
         self.cancellation_at(next)?;
@@ -1656,9 +1662,11 @@ impl WorkflowContext {
             // result; if neither came before a cancellation request, this is where the
             // request is delivered.
             let event = state
-                .handed_event(event_name)
+                .event_buffer
+                .get(event_name)
+                .and_then(|events| events.front())
                 .map(|(order, _, _)| order.map(|order| order as u64));
-            let deadline = state.timer_fired(timer_id).then(|| {
+            let deadline = state.fired_timers.contains_key(timer_id).then(|| {
                 state
                     .resolved_order
                     .get(&format!("timer:{}", timer_id))
@@ -2709,9 +2717,6 @@ impl WorkflowContext {
         }
         state.cancel_requested = true;
         state.cancel_requested_order = order;
-        if let Some(order) = order {
-            state.held_orders.insert(order);
-        }
     }
 
     /// `Err(Canceled)` when this wait is where the code learns of a cancellation
