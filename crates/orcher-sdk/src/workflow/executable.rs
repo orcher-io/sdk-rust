@@ -156,10 +156,11 @@ where
         // When replaying, the engine has sent the journaled results of completed
         // tasks; look this one up.
         // The state lock is not held across an await: it ends with this block.
-        let (replaying, cached_result) = {
+        let (replaying, cached_result, held) = {
             let state = ctx.state.lock().unwrap();
             let replaying = state.replaying;
-            let cached_result = state.pending_task_results.get(&task_id).cloned();
+            let cached_result = state.awaited(&task_id).cloned();
+            let held = state.held(&task_id);
             if replaying && cached_result.is_some() {
                 // Received: the workflow's clock moves to when it was journaled.
                 state.observe(&task_id);
@@ -174,7 +175,7 @@ where
                 total_pending = state.pending_task_results.len(),
                 "Looking up the task's recorded result"
             );
-            (replaying, cached_result)
+            (replaying, cached_result, held)
         };
 
         if replaying {
@@ -299,9 +300,13 @@ where
             state.step_type_map.insert(task_id.clone(), 0); // 0 = Task
         }
 
-        ctx.add_command(crate::workflow::command::WorkflowCommand::ScheduleTask(
-            command,
-        ));
+        // A task whose result the journal holds is not issued again: it waits
+        // for its turn to be handed it.
+        if !held {
+            ctx.add_command(crate::workflow::command::WorkflowCommand::ScheduleTask(
+                command,
+            ));
+        }
 
         histogram!(
             "orcher.workflow.step.duration_ms",

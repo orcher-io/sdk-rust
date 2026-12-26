@@ -13,6 +13,23 @@ what to use in place of anything deprecated.
 - It is removed only in a major release. Before 1.0 that means a release that
   says so here; nothing deprecated is removed in 0.x without one.
 
+## 0.19.1
+
+Branches that run at the same time (`join!`, `join_all`, `select!`) now keep
+the same step ids on every replay, however their results come back. Before,
+a branch whose result was already in the history ran on to its next step
+before the other branches had reached their first, so the steps were numbered
+differently from the first run. With two or more steps in each branch, the run
+stopped making progress.
+
+The worker now hands the workflow the history's results one at a time, in the
+order the engine recorded them, and lets the code run as far as it can before
+handing it the next, as the Go and Java SDKs do. Nothing changes in your code.
+
+A run started before this release with two or more steps in each of several
+branches at once may not replay under it, if its results came back in another
+order from the calls. Such a run was already affected by the bug above.
+
 ## 0.19.0
 
 The Rust SDK now uses the names the other Orcher SDKs use. Each old name still
