@@ -88,7 +88,12 @@ struct Driven<'a>(&'a WorkflowContext);
 
 impl<'a> Driven<'a> {
     fn new(ctx: &'a WorkflowContext) -> Self {
-        ctx.state.lock().unwrap().driven += 1;
+        let mut state = ctx.state.lock().unwrap();
+        state.driven += 1;
+        // From here on the code is handed outcomes one at a time; see
+        // `ContextState::released_through`.
+        state.released_through.get_or_insert(0);
+        drop(state);
         Self(ctx)
     }
 }
@@ -150,6 +155,12 @@ pub async fn drive<T>(
             return ended;
         }
         if ctx.activity() == (before, false) {
+            if ctx.hand_next() {
+                // The code went as far as it could with what it was handed:
+                // it is handed the next outcome, and runs on.
+                ctx.stirred.notify_one();
+                continue;
+            }
             let (reason, pending_operations) = ctx.waiting().unwrap_or_default();
             return Err(Error::Workflow(crate::error::WorkflowError::Suspended {
                 reason,
@@ -330,6 +341,20 @@ pub(crate) struct ContextState {
     pub(crate) driven: u32,
     pub(crate) query_handlers: HashMap<String, QueryHandlerFn>,
     pub(crate) update_handlers: HashMap<String, ContextUpdateHandler>,
+    /// How far the code has been handed the outcomes the run holds, as a place
+    /// in the order the run observes them; `None` while nothing drives the
+    /// code, when every outcome is there at once.
+    ///
+    /// Under [`drive`] the code is handed one outcome at a time, in that order,
+    /// and runs until it can go no further before it is handed the next, on the
+    /// first run and on every replay alike. Steps are numbered in the order the
+    /// code reaches them, so this is what keeps their numbers the same: without
+    /// it, a branch whose result is already in the journal would run on and
+    /// reach its next step before another branch had reached its first.
+    pub(crate) released_through: Option<u64>,
+    /// The places of the outcomes the run holds, in that order, whether or not
+    /// the code has been handed them.
+    pub(crate) held_orders: std::collections::BTreeSet<u64>,
     /// Whether the journal holds a request to cancel the workflow.
     pub(crate) cancel_requested: bool,
     /// Where that request comes in the order the run observes its outcomes, when known.
@@ -368,7 +393,10 @@ impl ContextState {
     /// result comes in the run's order of outcomes, if known. A result that comes
     /// before the request is received; one with no known place is too, since it exists.
     pub(crate) fn take_cancellation(&mut self, result: Option<Option<u64>>) -> bool {
-        if !self.cancel_requested || self.cancel_delivered {
+        if !self.cancel_requested
+            || self.cancel_delivered
+            || !self.handed(self.cancel_requested_order)
+        {
             return false;
         }
         let received_first = match (result, self.cancel_requested_order) {
@@ -383,12 +411,75 @@ impl ContextState {
         true
     }
 
+    /// Whether the code has been handed the outcome at `order`; see
+    /// [`released_through`](Self::released_through). One with no place is
+    /// always there.
+    pub(crate) fn handed(&self, order: Option<u64>) -> bool {
+        match (self.released_through, order) {
+            (Some(released), Some(order)) => order <= released,
+            _ => true,
+        }
+    }
+
+    /// Whether the code has been handed what is journaled under `key`.
+    fn handed_key(&self, key: &str) -> bool {
+        self.handed(self.resolved_order.get(key).copied())
+    }
+
+    /// The result a wait under `key` receives, once the code has been handed it.
+    pub(crate) fn awaited(&self, key: &str) -> Option<&Vec<u8>> {
+        self.pending_task_results
+            .get(key)
+            .filter(|_| self.handed_key(key))
+    }
+
+    /// Whether the journal holds the result under `key` but the code has not
+    /// been handed it yet: the step waits for its turn and is not issued
+    /// again.
+    pub(crate) fn held(&self, key: &str) -> bool {
+        self.pending_task_results.contains_key(key) && !self.handed_key(key)
+    }
+
+    /// Whether the code has been handed the firing of the timer `timer_id`.
+    pub(crate) fn timer_fired(&self, timer_id: &str) -> bool {
+        self.fired_timers.contains_key(timer_id) && self.handed_key(&format!("timer:{timer_id}"))
+    }
+
+    /// Where the firing of the timer `timer_id` comes in the order, once the
+    /// code has been handed it; `Some(usize::MAX)` for one with no place.
+    pub(crate) fn timer_fired_at(&self, timer_id: &str) -> Option<usize> {
+        self.timer_fired(timer_id).then(|| {
+            self.fired_timers
+                .get(timer_id)
+                .copied()
+                .flatten()
+                .unwrap_or(usize::MAX)
+        })
+    }
+
+    /// Whether the journal holds an event of this name the code has not taken.
+    pub(crate) fn event_held(&self, event_name: &str) -> bool {
+        self.event_buffer
+            .get(event_name)
+            .is_some_and(|events| !events.is_empty())
+    }
+
+    /// The oldest event of this name the code has been handed.
+    pub(crate) fn handed_event(
+        &self,
+        event_name: &str,
+    ) -> Option<&(Option<usize>, Vec<u8>, Option<i64>)> {
+        self.event_buffer
+            .get(event_name)
+            .and_then(|events| events.front())
+            .filter(|(position, _, _)| self.handed(position.map(|p| p as u64)))
+    }
+
     /// The result of the wait under `key`, as
     /// [`take_cancellation`](Self::take_cancellation) takes it.
     pub(crate) fn result_seen(&self, key: &str) -> Option<Option<u64>> {
-        self.pending_task_results
-            .contains_key(key)
-            .then(|| self.resolved_order.get(key).copied())
+        self.awaited(key)
+            .map(|_| self.resolved_order.get(key).copied())
     }
 
     /// The workflow received what was journaled under `key`: its clock moves
@@ -501,6 +592,8 @@ impl WorkflowContext {
             update_handlers: HashMap::new(),
             cancel_requested: false,
             cancel_requested_order: None,
+            released_through: None,
+            held_orders: std::collections::BTreeSet::new(),
             cancel_delivered: false,
             recorded_patches: HashSet::new(),
             recorded_steps: Vec::new(),
@@ -658,11 +751,27 @@ impl WorkflowContext {
     /// the workflow's clock moves to when it was journaled.
     pub(crate) fn receive_result(&self, key: &str) -> Option<Vec<u8>> {
         let state = self.state.lock().unwrap();
-        let result = state.pending_task_results.get(key).cloned();
+        let result = state.awaited(key).cloned();
         if result.is_some() {
             state.observe(key);
         }
         result
+    }
+
+    /// Hands the code the next outcome the run holds and has not handed it
+    /// yet, waking every step that waits to look again; `false` when it has
+    /// been handed them all.
+    fn hand_next(&self) -> bool {
+        {
+            let mut state = self.state.lock().unwrap();
+            let released = state.released_through.unwrap_or(0);
+            let Some(&next) = state.held_orders.range(released + 1..).next() else {
+                return false;
+            };
+            state.released_through = Some(next);
+        }
+        self.woken.send_modify(|generation| *generation += 1);
+        true
     }
 
     /// The step that last had to wait in this activation, if one did.
@@ -880,10 +989,11 @@ impl WorkflowContext {
             state.replaying
         };
 
+        let held = self.state.lock().unwrap().held(&task_id);
         if replaying {
             let state = self.state.lock().unwrap();
 
-            if let Some(result_bytes) = state.pending_task_results.get(&task_id) {
+            if let Some(result_bytes) = state.awaited(&task_id) {
                 tracing::trace!(
                     task_id = %task_id,
                     result_len = result_bytes.len(),
@@ -938,7 +1048,11 @@ impl WorkflowContext {
             rate_limit: options.rate_limit.clone(),
         });
 
-        self.add_command(command);
+        // A step whose result the journal holds is not issued again: it waits
+        // for its turn to be handed it.
+        if !held {
+            self.add_command(command);
+        }
 
         let reason = format!("Task '{}' scheduled for execution", task_id);
         loop {
@@ -992,7 +1106,7 @@ impl WorkflowContext {
         self.reach_step(StepKind::Timer, &timer_id, Called::Timer(duration));
         let fired = {
             let state = self.state.lock().unwrap();
-            state.fired_timers.contains_key(&timer_id).then(|| {
+            state.timer_fired(&timer_id).then(|| {
                 state
                     .resolved_order
                     .get(&format!("timer:{}", timer_id))
@@ -1000,23 +1114,27 @@ impl WorkflowContext {
             })
         };
         self.cancellation_at(fired)?;
-        let already_fired = {
+        let (already_fired, held) = {
             let state = self.state.lock().unwrap();
-            let fired = state.fired_timers.contains_key(&timer_id);
+            let fired = state.timer_fired(&timer_id);
             if fired {
                 state.observe(&format!("timer:{}", timer_id));
             }
-            fired
+            (fired, state.fired_timers.contains_key(&timer_id))
         };
         if already_fired {
             return Ok(());
         }
 
-        self.add_command(WorkflowCommand::StartTimer(StartTimerCommand {
-            sequence,
-            timer_id: timer_id.clone(),
-            duration,
-        }));
+        // A timer whose firing the journal holds is not started again: it
+        // waits for its turn to be handed it.
+        if !held {
+            self.add_command(WorkflowCommand::StartTimer(StartTimerCommand {
+                sequence,
+                timer_id: timer_id.clone(),
+                duration,
+            }));
+        }
 
         let reason = format!("Waiting for timer {}", timer_id);
         let key = format!("timer:{}", timer_id);
@@ -1025,8 +1143,7 @@ impl WorkflowContext {
             let fired = {
                 let state = self.state.lock().unwrap();
                 state
-                    .fired_timers
-                    .contains_key(&timer_id)
+                    .timer_fired(&timer_id)
                     .then(|| state.resolved_order.get(&key).copied())
             };
             self.cancellation_at(fired)?;
@@ -1099,7 +1216,7 @@ impl WorkflowContext {
         let cached = {
             let state = self.state.lock().unwrap();
             let key = format!("child:{}", handle.id());
-            let cached = state.pending_task_results.get(&key).cloned();
+            let cached = state.awaited(&key).cloned();
             if cached.is_some() {
                 state.observe(&key);
             }
@@ -1331,13 +1448,17 @@ impl WorkflowContext {
             "Suspending workflow to wait for event"
         );
 
-        self.add_command(WorkflowCommand::WaitForEvent(
-            crate::workflow::WaitForEventCommand {
-                sequence: seq,
-                event_name: event_name.to_string(),
-                timeout: None,
-            },
-        ));
+        // A wait the journal holds an event for is not issued again: it waits
+        // for its turn to be handed it.
+        if !self.state.lock().unwrap().event_held(event_name) {
+            self.add_command(WorkflowCommand::WaitForEvent(
+                crate::workflow::WaitForEventCommand {
+                    sequence: seq,
+                    event_name: event_name.to_string(),
+                    timeout: None,
+                },
+            ));
+        }
 
         let reason = format!("Waiting for event: {}", event_name);
         loop {
@@ -1358,17 +1479,17 @@ impl WorkflowContext {
         let next = {
             let state = self.state.lock().unwrap();
             state
-                .event_buffer
-                .get(event_name)
-                .and_then(|events| events.front())
+                .handed_event(event_name)
                 .map(|(order, _, _)| order.map(|order| order as u64))
         };
         self.cancellation_at(next)?;
         let buffered = {
             let mut state = self.state.lock().unwrap();
+            let handed = state.handed_event(event_name).is_some();
             let event = state
                 .event_buffer
                 .get_mut(event_name)
+                .filter(|_| handed)
                 .and_then(|events| events.pop_front());
             event.map(|(position, payload, at_ms)| {
                 if let Some(position) = position {
@@ -1483,18 +1604,26 @@ impl WorkflowContext {
             "Suspending workflow to wait for event (with timeout)"
         );
 
-        self.add_command(WorkflowCommand::WaitForEvent(
-            crate::workflow::WaitForEventCommand {
-                sequence: wait_seq,
-                event_name: event_name.to_string(),
-                timeout: Some(timeout),
-            },
-        ));
-        self.add_command(WorkflowCommand::StartTimer(StartTimerCommand {
-            sequence: timer_seq,
-            timer_id: timer_id.clone(),
-            duration: timeout,
-        }));
+        // A wait whose event or deadline the journal holds is not issued
+        // again: it waits for its turn to be handed it.
+        let held = {
+            let state = self.state.lock().unwrap();
+            state.event_held(event_name) || state.fired_timers.contains_key(&timer_id)
+        };
+        if !held {
+            self.add_command(WorkflowCommand::WaitForEvent(
+                crate::workflow::WaitForEventCommand {
+                    sequence: wait_seq,
+                    event_name: event_name.to_string(),
+                    timeout: Some(timeout),
+                },
+            ));
+            self.add_command(WorkflowCommand::StartTimer(StartTimerCommand {
+                sequence: timer_seq,
+                timer_id: timer_id.clone(),
+                duration: timeout,
+            }));
+        }
 
         let reason = format!("Waiting for event (with timeout): {}", event_name);
         loop {
@@ -1522,19 +1651,14 @@ impl WorkflowContext {
             let mut state = self.state.lock().unwrap();
             // A fired marker without a position has no known order: treat it as later
             // than any event, so a buffered event still wins.
-            let fired_at = state
-                .fired_timers
-                .get(timer_id)
-                .map(|position| position.unwrap_or(usize::MAX));
+            let fired_at = state.timer_fired_at(timer_id);
             // Whichever of the event and the deadline came first is this wait's
             // result; if neither came before a cancellation request, this is where the
             // request is delivered.
             let event = state
-                .event_buffer
-                .get(event_name)
-                .and_then(|events| events.front())
+                .handed_event(event_name)
                 .map(|(order, _, _)| order.map(|order| order as u64));
-            let deadline = state.fired_timers.contains_key(timer_id).then(|| {
+            let deadline = state.timer_fired(timer_id).then(|| {
                 state
                     .resolved_order
                     .get(&format!("timer:{}", timer_id))
@@ -1549,11 +1673,9 @@ impl WorkflowContext {
             if state.take_cancellation(result) {
                 return Err(Error::Workflow(crate::error::WorkflowError::Canceled));
             }
-            let event_first = match (state.event_buffer.get(event_name), fired_at) {
-                (Some(events), Some(fired_at)) => events
-                    .front()
-                    .is_some_and(|(position, _, _)| position.is_none_or(|p| p < fired_at)),
-                (Some(events), None) => !events.is_empty(),
+            let event_first = match (state.handed_event(event_name), fired_at) {
+                (Some((position, _, _)), Some(fired_at)) => position.is_none_or(|p| p < fired_at),
+                (Some(_), None) => true,
                 (None, _) => false,
             };
             let buffered = if event_first {
@@ -1809,7 +1931,7 @@ impl WorkflowContext {
         {
             let state = self.state.lock().unwrap();
             if state.replaying {
-                if let Some(cached) = state.pending_task_results.get(&task_id) {
+                if let Some(cached) = state.awaited(&task_id) {
                     state.observe(&task_id);
                     // Decoded like any task result, so a creation that failed (for
                     // example, no session slot came free in time) raises `TaskFailed`.
@@ -1863,7 +1985,11 @@ impl WorkflowContext {
             state.step_type_map.insert(task_id.clone(), 0);
         }
 
-        self.add_command(WorkflowCommand::ScheduleTask(command));
+        // A creation whose result the journal holds is not issued again: it
+        // waits for its turn to be handed it.
+        if !self.state.lock().unwrap().held(&task_id) {
+            self.add_command(WorkflowCommand::ScheduleTask(command));
+        }
 
         tracing::debug!(
             session_id = %session_id,
@@ -2036,6 +2162,9 @@ impl WorkflowContext {
     ) {
         let name = event_name.into();
         let mut state = self.state.lock().unwrap();
+        if let Some(position) = position {
+            state.held_orders.insert(position as u64);
+        }
         state
             .event_buffer
             .entry(name.clone())
@@ -2580,6 +2709,9 @@ impl WorkflowContext {
         }
         state.cancel_requested = true;
         state.cancel_requested_order = order;
+        if let Some(order) = order {
+            state.held_orders.insert(order);
+        }
     }
 
     /// `Err(Canceled)` when this wait is where the code learns of a cancellation
@@ -2666,19 +2798,18 @@ impl WorkflowContext {
     /// outcomes, to tell whether it came before a cancellation request. The first
     /// recorded for a key stands.
     pub(crate) fn record_resolved_order(&self, key: String, order: u64) {
-        self.state
-            .lock()
-            .unwrap()
-            .resolved_order
-            .entry(key)
-            .or_insert(order);
+        let mut state = self.state.lock().unwrap();
+        let order = *state.resolved_order.entry(key).or_insert(order);
+        state.held_orders.insert(order);
     }
 
     /// Notes that this activation holds an outcome for the code to receive, at `order`
     /// in the run's order of outcomes, and whether the run already observed it in an
     /// earlier activation as the activation marks it.
     pub(crate) fn note_outcome(&self, order: u64, seen_before: bool) {
-        self.state.lock().unwrap().outcomes.note(order, seen_before);
+        let mut state = self.state.lock().unwrap();
+        state.outcomes.note(order, seen_before);
+        state.held_orders.insert(order);
     }
 
     /// Marks a durable timer as fired, with its place in the order the run observes its

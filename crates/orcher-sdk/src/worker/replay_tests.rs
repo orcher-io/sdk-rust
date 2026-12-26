@@ -1538,3 +1538,102 @@ async fn patched_in_a_held_run_takes_the_path_a_replay_takes() {
     assert_eq!(held_output, replayed_output);
     assert!(held.continued()[1..].iter().all(|c| *c));
 }
+
+/// Five branches at once, each a task and then a second task given the first
+/// one's result.
+fn branches_of_two_tasks() -> WorkflowHandlerFn {
+    Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let branches = (0..5u32).map(|i| {
+                let ctx = ctx.clone();
+                async move {
+                    let invoice: String = ctx.execute_task_by_name("create_invoice", i).await?;
+                    let paid: String = ctx
+                        .execute_task_by_name("pay_invoice", invoice.clone())
+                        .await?;
+                    crate::Result::Ok((invoice, paid))
+                }
+            });
+            let done = futures::future::try_join_all(branches).await?;
+            output_of(done)
+        })
+    })
+}
+
+/// Journals the tasks an activation scheduled, in the order it scheduled
+/// them, finishing in the opposite order.
+fn apply_reversed(engine: &mut FakeEngine, commands: &[Command]) {
+    let tasks: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::ScheduleTask(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    for task in &tasks {
+        engine.append(
+            EntryType::TaskScheduled,
+            Attributes::TaskScheduled(TaskScheduledEventAttributes {
+                task_id: task.task_id.clone(),
+                task_type: task.task_type.clone(),
+                ..Default::default()
+            }),
+        );
+    }
+    for task in tasks.iter().rev() {
+        engine.append(
+            EntryType::StepCompleted,
+            Attributes::StepCompleted(StepCompletedEventAttributes {
+                step_name: task.task_id.clone(),
+                result: serde_json::to_vec(&task.task_id).unwrap(),
+                ..Default::default()
+            }),
+        );
+    }
+}
+
+/// Each branch's second task gets its own first task's result, and a replay
+/// of the whole journal reaches every step under the id it was first given,
+/// however the tasks finished: steps are numbered in the order the code
+/// reaches them, and the code is handed the journal's outcomes one at a time.
+#[tokio::test]
+async fn parallel_branches_keep_their_step_ids_when_results_come_back_in_any_order() {
+    for live_runs in [0, test_live_runs()] {
+        let runtime = runtime_holding(branches_of_two_tasks(), live_runs).await;
+        let mut engine = FakeEngine::new();
+        let mut output = None;
+        let mut paid_invoices = Vec::new();
+        for _ in 0..8 {
+            let result = activate(&runtime, &engine).await;
+            for command in &result.commands {
+                if let Command::ScheduleTask(c) = command {
+                    if c.task_type == "pay_invoice" {
+                        paid_invoices
+                            .push(serde_json::from_slice::<String>(&c.input[0].data).unwrap());
+                    }
+                }
+            }
+            apply_reversed(&mut engine, &result.commands);
+            if let Some(done) = completion(&result) {
+                output = Some(done);
+                break;
+            }
+        }
+        let output = output.expect("the workflow completes");
+        let pairs: Vec<(String, String)> = serde_json::from_value(output.clone()).unwrap();
+        assert_eq!(pairs.len(), 5);
+        // A task's result is its own step id: every invoice was paid once.
+        let mut invoices: Vec<_> = pairs.iter().map(|(invoice, _)| invoice.clone()).collect();
+        invoices.sort();
+        invoices.dedup();
+        assert_eq!(invoices.len(), 5, "{pairs:?}");
+        paid_invoices.sort();
+        assert_eq!(paid_invoices, invoices);
+
+        // A worker that never ran it replays the finished journal to the same end.
+        let fresh = runtime_holding(branches_of_two_tasks(), 0).await;
+        let replay = activate(&fresh, &engine).await;
+        assert_eq!(issued_steps(&replay.commands), Vec::<Issued>::new());
+        assert_eq!(completion(&replay), Some(output));
+    }
+}
