@@ -280,6 +280,10 @@ impl ExecutionRuntime {
             && suspended
             && produced.failure.is_none()
             && !produced.issued.iter().any(is_terminal)
+            // The engine records an update where it takes the answer, which is
+            // not where the code has got to: a run that answers one is replayed
+            // next, for the update to run where it came, as on every replay.
+            && !asked.iter().any(|asked| matches!(asked, Asked::Update { .. }))
         {
             self.live.keep(
                 run_id,

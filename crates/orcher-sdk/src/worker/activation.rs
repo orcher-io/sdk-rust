@@ -465,6 +465,20 @@ fn load_one(ctx: &WorkflowContext, order: u64, resolution: &Resolution, asked: &
                 at_ms,
             );
         }
+        Some(resolution::What::Update(update)) if at_ms.is_some() => {
+            // Recorded in history: the engine answered it already. It runs
+            // again where it came, so the state it set is there.
+            ctx.note_recorded_update(
+                order,
+                update.name.clone(),
+                update
+                    .args
+                    .first()
+                    .map(|payload| payload.data.clone())
+                    .unwrap_or_default(),
+            );
+        }
+        // Not yet in history: it waits for this activation's answer.
         Some(resolution::What::Update(update)) => asked.push(Asked::Update {
             id: update.update_id.clone(),
             name: update.name.clone(),
