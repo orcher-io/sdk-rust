@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.19.0](https://github.com/orcher-io/sdk-rust/compare/v0.18.7...v0.19.0) (2026-12-26)
+
+
+### Features
+
+* **encryption:** let clients and workers reject unencrypted payloads ([#171](https://github.com/orcher-io/sdk-rust/issues/171)) ([d8eab4d](https://github.com/orcher-io/sdk-rust/commit/d8eab4dbbaae8f853c6b482d471ba86fa12850a0))
+* **payload:** let clients and workers reject unencrypted payloads ([d8eab4d](https://github.com/orcher-io/sdk-rust/commit/d8eab4dbbaae8f853c6b482d471ba86fa12850a0))
+* use the names the other SDKs use ([#173](https://github.com/orcher-io/sdk-rust/issues/173)) ([e73b5f5](https://github.com/orcher-io/sdk-rust/commit/e73b5f52da6150b9a768b26efeb05ca117bff1e8))
+* **worker:** choose the transport the worker gets its work on ([#168](https://github.com/orcher-io/sdk-rust/issues/168)) ([9b083c8](https://github.com/orcher-io/sdk-rust/commit/9b083c8f18fd339cf4ab77cecd0387921378d60e))
+
+
+### Bug Fixes
+
+* **client:** report sdk-core's error codes and retry hint, as Go and Java do ([#175](https://github.com/orcher-io/sdk-rust/issues/175)) ([a37cfa5](https://github.com/orcher-io/sdk-rust/commit/a37cfa5923d0c1e41839572e7e61fd80105ca8c0))
+* **contract:** let the stress harness send an API key ([#170](https://github.com/orcher-io/sdk-rust/issues/170)) ([5c3fc73](https://github.com/orcher-io/sdk-rust/commit/5c3fc739e832866d117ac59eb3b9e8d6716f9192))
+* **contract:** match refusals by sdk-core's codes in the tenancy checks ([#177](https://github.com/orcher-io/sdk-rust/issues/177)) ([4e753f3](https://github.com/orcher-io/sdk-rust/commit/4e753f3f958498d8fa4c47c32f35775cd644e2fe))
+* **payload:** describe unreadable JSON by its type and place ([#172](https://github.com/orcher-io/sdk-rust/issues/172)) ([0558f58](https://github.com/orcher-io/sdk-rust/commit/0558f58045a8b0cf1b65572e955c3bbf4498dcaa))
+
 ## [0.18.7](https://github.com/orcher-io/sdk-rust/compare/v0.18.6...v0.18.7) (2026-12-24)
 
 
