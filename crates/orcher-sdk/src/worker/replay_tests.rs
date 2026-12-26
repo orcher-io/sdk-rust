@@ -13,6 +13,7 @@
 //! with the calls of earlier activations put ahead of the answer. CI runs
 //! these tests both ways.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1539,12 +1540,14 @@ async fn patched_in_a_held_run_takes_the_path_a_replay_takes() {
     assert!(held.continued()[1..].iter().all(|c| *c));
 }
 
-/// Five branches at once, each a task and then a second task given the first
-/// one's result.
-fn branches_of_two_tasks() -> WorkflowHandlerFn {
-    Arc::new(|ctx: WorkflowContext, _input| {
+/// `n` branches at once, each a task and then a second task given the first
+/// one's result. Past 30, `join_all` runs them in a `FuturesUnordered`, which
+/// gives way after waking itself, and past 128 waits tokio's cooperative
+/// budget runs out.
+fn branches_of_two_tasks(n: u32) -> WorkflowHandlerFn {
+    Arc::new(move |ctx: WorkflowContext, _input| {
         Box::pin(async move {
-            let branches = (0..5u32).map(|i| {
+            let branches = (0..n).map(|i| {
                 let ctx = ctx.clone();
                 async move {
                     let invoice: String = ctx.execute_task_by_name("create_invoice", i).await?;
@@ -1598,8 +1601,13 @@ fn apply_reversed(engine: &mut FakeEngine, commands: &[Command]) {
 /// reaches them, and the code is handed the journal's outcomes one at a time.
 #[tokio::test]
 async fn parallel_branches_keep_their_step_ids_when_results_come_back_in_any_order() {
-    for live_runs in [0, test_live_runs()] {
-        let runtime = runtime_holding(branches_of_two_tasks(), live_runs).await;
+    for (n, live_runs) in [
+        (5, 0),
+        (5, test_live_runs()),
+        (200, 0),
+        (200, test_live_runs()),
+    ] {
+        let runtime = runtime_holding(branches_of_two_tasks(n), live_runs).await;
         let mut engine = FakeEngine::new();
         let mut output = None;
         let mut paid_invoices = Vec::new();
@@ -1621,19 +1629,83 @@ async fn parallel_branches_keep_their_step_ids_when_results_come_back_in_any_ord
         }
         let output = output.expect("the workflow completes");
         let pairs: Vec<(String, String)> = serde_json::from_value(output.clone()).unwrap();
-        assert_eq!(pairs.len(), 5);
+        assert_eq!(pairs.len(), n as usize);
         // A task's result is its own step id: every invoice was paid once.
         let mut invoices: Vec<_> = pairs.iter().map(|(invoice, _)| invoice.clone()).collect();
         invoices.sort();
         invoices.dedup();
-        assert_eq!(invoices.len(), 5, "{pairs:?}");
+        assert_eq!(invoices.len(), n as usize, "{pairs:?}");
         paid_invoices.sort();
         assert_eq!(paid_invoices, invoices);
 
         // A worker that never ran it replays the finished journal to the same end.
-        let fresh = runtime_holding(branches_of_two_tasks(), 0).await;
+        let fresh = runtime_holding(branches_of_two_tasks(n), 0).await;
         let replay = activate(&fresh, &engine).await;
         assert_eq!(issued_steps(&replay.commands), Vec::<Issued>::new());
         assert_eq!(completion(&replay), Some(output));
+    }
+}
+
+/// As above, with the results coming back a few at a time, newest first, over
+/// many activations, and enough branches that `join_all` runs them in a
+/// `FuturesUnordered` and the code waits more often than tokio's cooperative
+/// budget allows in one poll.
+#[tokio::test]
+async fn many_parallel_branches_keep_their_step_ids_when_results_trickle_back() {
+    const BRANCHES: u32 = 200;
+    for live_runs in [0, 16] {
+        let runtime = runtime_holding(branches_of_two_tasks(BRANCHES), live_runs).await;
+        let mut engine = FakeEngine::new();
+        let mut pending: Vec<String> = Vec::new();
+        let mut scheduled = HashSet::new();
+        let mut paid_invoices = Vec::new();
+        let mut output = None;
+        for _ in 0..200 {
+            let result = activate(&runtime, &engine).await;
+            if let Some(done) = completion(&result) {
+                output = Some(done);
+                break;
+            }
+            for command in &result.commands {
+                let Command::ScheduleTask(c) = command else {
+                    continue;
+                };
+                if !scheduled.insert(c.task_id.clone()) {
+                    continue;
+                }
+                if c.task_type == "pay_invoice" {
+                    paid_invoices.push(serde_json::from_slice::<String>(&c.input[0].data).unwrap());
+                }
+                engine.append(
+                    EntryType::TaskScheduled,
+                    Attributes::TaskScheduled(TaskScheduledEventAttributes {
+                        task_id: c.task_id.clone(),
+                        task_type: c.task_type.clone(),
+                        ..Default::default()
+                    }),
+                );
+                pending.push(c.task_id.clone());
+            }
+            // The newest few finish, newest first.
+            for _ in 0..3 {
+                let Some(task_id) = pending.pop() else { break };
+                engine.append(
+                    EntryType::StepCompleted,
+                    Attributes::StepCompleted(StepCompletedEventAttributes {
+                        step_name: task_id.clone(),
+                        result: serde_json::to_vec(&task_id).unwrap(),
+                        ..Default::default()
+                    }),
+                );
+            }
+        }
+        let output = output.expect("the workflow completes");
+        let pairs: Vec<(String, String)> = serde_json::from_value(output).unwrap();
+        let mut invoices: Vec<_> = pairs.iter().map(|(invoice, _)| invoice.clone()).collect();
+        invoices.sort();
+        invoices.dedup();
+        assert_eq!(invoices.len(), BRANCHES as usize);
+        paid_invoices.sort();
+        assert_eq!(paid_invoices, invoices);
     }
 }

@@ -105,6 +105,19 @@ impl Drop for Driven<'_> {
     }
 }
 
+/// Notes that a future asked, while it was polled, to be polled again.
+struct PolledAgain {
+    asked: std::sync::atomic::AtomicBool,
+    task: std::task::Waker,
+}
+
+impl std::task::Wake for PolledAgain {
+    fn wake(self: Arc<Self>) {
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.task.wake_by_ref();
+    }
+}
+
 /// Runs a workflow's code for one activation: to its end, or until a step of
 /// it has to wait and it has nothing left to run, which is reported as
 /// [`WorkflowError::Suspended`](crate::error::WorkflowError::Suspended).
@@ -132,6 +145,9 @@ pub async fn drive<T>(
 ) -> Result<T> {
     use std::task::Poll;
     let _driven = Driven::new(ctx);
+    // Off tokio's cooperative budget: once it is spent, every wait of the code
+    // answers "not yet" whether or not its outcome is there.
+    let running = tokio::task::unconstrained(running);
     tokio::pin!(running);
     loop {
         // Until the code ends, or something of it stirs: a step begins to
@@ -150,9 +166,27 @@ pub async fn drive<T>(
             continue;
         }
         tokio::task::yield_now().await;
-        let polled = std::future::poll_fn(|cx| Poll::Ready(running.as_mut().poll(cx))).await;
+        let (polled, more_to_run) = std::future::poll_fn(|cx| {
+            let again = Arc::new(PolledAgain {
+                asked: std::sync::atomic::AtomicBool::new(false),
+                task: cx.waker().clone(),
+            });
+            let waker = std::task::Waker::from(again.clone());
+            let polled = running
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker));
+            let asked = again.asked.load(std::sync::atomic::Ordering::SeqCst);
+            Poll::Ready((polled, asked))
+        })
+        .await;
         if let Poll::Ready(ended) = polled {
             return ended;
+        }
+        if more_to_run {
+            // It gave way with branches still to run, as `FuturesUnordered`
+            // (under `join_all` past 30 futures) does: poll it again.
+            ctx.stirred.notify_one();
+            continue;
         }
         if ctx.activity() == (before, false) {
             if ctx.hand_next() {
