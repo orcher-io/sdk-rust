@@ -26,7 +26,7 @@ use orcher_proto::orcher::v1::{
     ChildWorkflowExecutionCompletedEventAttributes, ChildWorkflowExecutionStartedEventAttributes,
     EntryType, EventReceivedEventAttributes, JournalEntry, PatchRecordedEventAttributes,
     PollWorkflowExecutionResponse, StepCompletedEventAttributes, TaskScheduledEventAttributes,
-    TimerFiredEventAttributes, TimerStartedEventAttributes,
+    TimerFiredEventAttributes, TimerStartedEventAttributes, UpdateAcceptedEventAttributes,
     WorkflowExecutionCancelRequestedEventAttributes, WorkflowExecutionStartedEventAttributes,
 };
 use orcher_proto::prost::Message;
@@ -113,6 +113,20 @@ impl FakeEngine {
             Attributes::EventReceived(EventReceivedEventAttributes {
                 event_name: name.into(),
                 payload: serde_json::to_vec(&payload).unwrap(),
+                ..Default::default()
+            }),
+        );
+    }
+
+    /// Journals an update the worker answered, where the engine took the
+    /// answer.
+    fn record_update(&mut self, id: &str, name: &str, args: impl serde::Serialize) {
+        self.append(
+            EntryType::UpdateAccepted,
+            Attributes::UpdateAccepted(UpdateAcceptedEventAttributes {
+                update_id: id.into(),
+                update_type: name.into(),
+                args: serde_json::to_vec(&args).unwrap(),
                 ..Default::default()
             }),
         );
@@ -1707,5 +1721,140 @@ async fn many_parallel_branches_keep_their_step_ids_when_results_trickle_back() 
         assert_eq!(invoices.len(), BRANCHES as usize);
         paid_invoices.sort();
         assert_eq!(paid_invoices, invoices);
+    }
+}
+
+/// A cart that takes amounts by update until it is checked out twice.
+fn cart() -> WorkflowHandlerFn {
+    Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let total = Arc::new(Mutex::new(0i64));
+            let added = total.clone();
+            ctx.register_update_handler("add", move |amount: i64| {
+                let added = added.clone();
+                async move {
+                    let mut total = added.lock().unwrap();
+                    *total += amount;
+                    Ok(*total)
+                }
+            });
+            let read = total.clone();
+            ctx.register_query_handler("total", move || *read.lock().unwrap());
+            let _: serde_json::Value = ctx.wait_for_event("checkout").await?;
+            let first = *total.lock().unwrap();
+            let _: serde_json::Value = ctx.wait_for_event("checkout").await?;
+            let last = *total.lock().unwrap();
+            output_of(serde_json::json!({ "first": first, "last": last }))
+        })
+    })
+}
+
+/// The next activation, with an update to answer or a query to ask, as
+/// sdk-core sends them: an update not yet journaled comes last, with no time.
+async fn ask(
+    runtime: &ExecutionRuntime,
+    engine: &FakeEngine,
+    update: Option<(&str, &str, i64)>,
+    query: Option<&str>,
+) -> (RunActivationResult, Option<serde_json::Value>) {
+    let recorded = engine.activation();
+    let mut activation = resolved(&recorded);
+    if let Some((id, name, amount)) = update {
+        let sequence = activation
+            .resolutions
+            .iter()
+            .map(|r| r.sequence)
+            .max()
+            .unwrap()
+            + 1;
+        activation.resolutions.push(Resolution {
+            sequence,
+            what: Some(kernel::resolution::What::Update(kernel::UpdateArrived {
+                update_id: id.into(),
+                name: name.into(),
+                args: vec![kernel::Payload {
+                    data: serde_json::to_vec(&amount).unwrap(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        });
+    }
+    if let Some(name) = query {
+        activation.queries.push(kernel::QueryAsked {
+            query_id: "q".into(),
+            name: name.into(),
+            ..Default::default()
+        });
+    }
+    let answer = engine.run(runtime, activation).await;
+    let output = completion(&answered(recorded, answer.encode_to_vec()).result);
+    (answer, output)
+}
+
+fn value_of(answer: Option<&kernel::Payload>) -> serde_json::Value {
+    serde_json::from_slice(&answer.expect("an answer").data).unwrap()
+}
+
+fn update_answer(answer: &RunActivationResult) -> serde_json::Value {
+    assert_eq!(answer.updates.len(), 1, "{:?}", answer.updates);
+    match &answer.updates[0].answer {
+        Some(kernel::update_answer::Answer::Value(value)) => value_of(Some(value)),
+        other => panic!("the update was not applied: {other:?}"),
+    }
+}
+
+fn query_answer(answer: &RunActivationResult) -> serde_json::Value {
+    match &answer.queries[0].answer {
+        Some(kernel::query_answer::Answer::Value(value)) => value_of(Some(value)),
+        other => panic!("the query was not answered: {other:?}"),
+    }
+}
+
+/// What an update changed stays: an update the engine already answered runs
+/// again where it came on every replay, as in every other SDK, so a query
+/// after it and the workflow's result see what it set; and it is not
+/// answered again.
+#[tokio::test]
+async fn an_update_keeps_what_it_changed_on_every_replay() {
+    for live_runs in [0, 16] {
+        let runtime = runtime_holding(cart(), live_runs).await;
+        let mut engine = FakeEngine::new();
+
+        let (first, _) = ask(&runtime, &engine, None, None).await;
+        assert!(first.updates.is_empty());
+
+        let (added, _) = ask(&runtime, &engine, Some(("u-1", "add", 5)), None).await;
+        assert_eq!(update_answer(&added), serde_json::json!(5));
+        engine.record_update("u-1", "add", 5);
+
+        let (asked, _) = ask(&runtime, &engine, None, Some("total")).await;
+        assert_eq!(
+            query_answer(&asked),
+            serde_json::json!(5),
+            "live runs {live_runs}"
+        );
+        assert!(
+            asked.updates.is_empty(),
+            "answered again: {:?}",
+            asked.updates
+        );
+
+        // An update after an outcome runs after it, not before.
+        engine.deliver_event("checkout", serde_json::Value::Null);
+        let (added, _) = ask(&runtime, &engine, Some(("u-2", "add", 2)), None).await;
+        assert_eq!(update_answer(&added), serde_json::json!(7));
+        engine.record_update("u-2", "add", 2);
+
+        engine.deliver_event("checkout", serde_json::Value::Null);
+        let (_, output) = ask(&runtime, &engine, None, None).await;
+        let expected = serde_json::json!({ "first": 5, "last": 7 });
+        assert_eq!(output, Some(expected.clone()), "live runs {live_runs}");
+
+        // A worker that never ran it replays the journal to the same end.
+        let fresh = runtime_holding(cart(), 0).await;
+        let (_, output) = ask(&fresh, &FakeEngine { ..engine }, None, None).await;
+        assert_eq!(output, Some(expected));
     }
 }

@@ -191,7 +191,9 @@ pub async fn drive<T>(
         if ctx.activity() == (before, false) {
             if ctx.hand_next() {
                 // The code went as far as it could with what it was handed:
-                // it is handed the next outcome, and runs on.
+                // it is handed the next outcome, and runs on. An update run
+                // again where it came changes the state first.
+                ctx.replay_update().await;
                 ctx.stirred.notify_one();
                 continue;
             }
@@ -388,6 +390,14 @@ pub(crate) struct ContextState {
     /// The places of the outcomes the run holds, in that order, whether or not
     /// the code has been handed them.
     pub(crate) held_orders: std::collections::BTreeSet<u64>,
+    /// The updates the engine already answered, by their place in the run's
+    /// order, as their name and their arguments. An update's handler changes
+    /// the workflow's state, which a replay builds again from the start, so each
+    /// runs again where it came: once the code has been handed every outcome
+    /// before it, before the next.
+    pub(crate) recorded_updates: std::collections::BTreeMap<u64, (String, Vec<u8>)>,
+    /// The recorded update the code was last handed, to run before it goes on.
+    pub(crate) update_to_replay: Option<(String, Vec<u8>)>,
     /// Whether the journal holds a request to cancel the workflow.
     pub(crate) cancel_requested: bool,
     /// Where that request comes in the order the run observes its outcomes, when known.
@@ -627,6 +637,8 @@ impl WorkflowContext {
             cancel_requested_order: None,
             released_through: None,
             held_orders: std::collections::BTreeSet::new(),
+            recorded_updates: std::collections::BTreeMap::new(),
+            update_to_replay: None,
             cancel_delivered: false,
             recorded_patches: HashSet::new(),
             recorded_steps: Vec::new(),
@@ -801,9 +813,31 @@ impl WorkflowContext {
                 return false;
             };
             state.released_through = Some(next);
+            state.update_to_replay = state.recorded_updates.remove(&next);
         }
         self.woken.send_modify(|generation| *generation += 1);
         true
+    }
+
+    /// Runs again the recorded update the code was last handed, if it was
+    /// handed one. Its answer was given and recorded when it first ran: what
+    /// it returns now is not asked for.
+    async fn replay_update(&self) {
+        let update = self.state.lock().unwrap().update_to_replay.take();
+        if let Some((name, args)) = update {
+            if let Err(error) = self.handle_update_request(&name, args).await {
+                tracing::debug!(update = %name, %error, "a recorded update failed again on replay");
+            }
+        }
+    }
+
+    /// Notes an update the engine already answered, at `order` in the run's
+    /// order of outcomes, to run again where it came; see
+    /// [`ContextState::recorded_updates`].
+    pub(crate) fn note_recorded_update(&self, order: u64, name: String, args: Vec<u8>) {
+        let mut state = self.state.lock().unwrap();
+        state.recorded_updates.insert(order, (name, args));
+        state.held_orders.insert(order);
     }
 
     /// The step that last had to wait in this activation, if one did.
@@ -2060,8 +2094,10 @@ impl WorkflowContext {
     /// Registers an async handler for the update `update_name`.
     ///
     /// The handler runs when a client sends an UpdateWorkflow request whose `update_type`
-    /// matches `update_name`. It receives the JSON-decoded arguments, may read and modify
-    /// workflow state, and its result is journaled so replays see the same outcome.
+    /// matches `update_name`. It receives the JSON-decoded arguments, and may read and
+    /// modify workflow state. On every replay it runs again where the update came, so
+    /// what it changed stays; like the workflow's own code, it must do the same each
+    /// time it runs.
     ///
     /// # Example
     ///
