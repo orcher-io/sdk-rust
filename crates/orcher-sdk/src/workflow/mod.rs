@@ -108,7 +108,7 @@ mod tests {
             task_queue: "test-queue".to_string(),
         };
 
-        let ctx = WorkflowContext::new(execution, false, "1.0".to_string());
+        let ctx = WorkflowContext::new(execution, false);
 
         assert_eq!(ctx.workflow_id(), "wf-123");
         assert_eq!(ctx.run_id(), "run-456");
@@ -116,7 +116,6 @@ mod tests {
         assert_eq!(ctx.attempt(), 2);
         assert_eq!(ctx.namespace(), "default");
         assert_eq!(ctx.task_queue(), "test-queue");
-        assert_eq!(ctx.version(), "1.0");
         assert!(!ctx.is_replaying());
     }
 
@@ -131,7 +130,7 @@ mod tests {
             task_queue: "test-queue".to_string(),
         };
 
-        let ctx = WorkflowContext::new(execution, true, "1.0".to_string());
+        let ctx = WorkflowContext::new(execution, true);
         assert!(ctx.is_replaying());
     }
 
@@ -146,7 +145,7 @@ mod tests {
             task_queue: "test-queue".to_string(),
         };
 
-        let ctx = WorkflowContext::new(execution, false, "1.0".to_string());
+        let ctx = WorkflowContext::new(execution, false);
 
         ctx.set_state("count", &42i32).unwrap();
         ctx.set_state("name", &"test".to_string()).unwrap();
@@ -173,7 +172,7 @@ mod tests {
             task_queue: "test-queue".to_string(),
         };
 
-        let ctx = WorkflowContext::new(execution, false, "1.0".to_string());
+        let ctx = WorkflowContext::new(execution, false);
 
         #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
         struct OrderData {
@@ -203,7 +202,7 @@ mod tests {
             task_queue: "test-queue".to_string(),
         };
 
-        let ctx = WorkflowContext::new(execution, false, "1.0".to_string());
+        let ctx = WorkflowContext::new(execution, false);
 
         // The sequence counter is private; a fresh context has emitted no commands.
         assert!(ctx.take_commands().is_empty());
@@ -220,7 +219,7 @@ mod tests {
             task_queue: "test-queue".to_string(),
         };
 
-        let ctx = WorkflowContext::new(execution, false, "1.0".to_string());
+        let ctx = WorkflowContext::new(execution, false);
 
         assert!(ctx.take_commands().is_empty());
     }

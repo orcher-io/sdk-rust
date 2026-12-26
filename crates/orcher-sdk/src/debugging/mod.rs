@@ -63,7 +63,7 @@
 //!     "default".to_string(),
 //!     "orders".to_string(),
 //! );
-//! let ctx = WorkflowContext::new(execution, false, "1.0.0".to_string());
+//! let ctx = WorkflowContext::new(execution, false);
 //!
 //! // With no recorded result, scheduling a task makes the workflow wait.
 //! let charged: orcher_sdk::Result<String> = ctx.execute_task("charge_card", 4_200).await;

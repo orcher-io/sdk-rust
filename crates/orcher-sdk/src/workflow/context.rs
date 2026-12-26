@@ -215,7 +215,6 @@ pub async fn drive<T>(
 /// Clones share the same interior state.
 pub struct WorkflowContext {
     execution: WorkflowExecution,
-    version: String,
     /// How the run's step ids are made; see [`StepIds`].
     step_ids: StepIds,
     /// Random source seeded by the workflow id, so replays draw the same values.
@@ -562,7 +561,6 @@ impl Clone for WorkflowContext {
     fn clone(&self) -> Self {
         Self {
             execution: self.execution.clone(),
-            version: self.version.clone(),
             step_ids: self.step_ids.clone(),
             rand: self.rand.clone(),
             time: self.time.clone(),
@@ -578,12 +576,12 @@ impl WorkflowContext {
     /// Creates a workflow context. The worker runtime creates one for each activation,
     /// with its clock at the journaled workflow start; tests and tools may call this
     /// directly, and with no journal to read, the clock starts at the moment of the call.
-    pub fn new(execution: WorkflowExecution, replaying: bool, version: String) -> Self {
+    pub fn new(execution: WorkflowExecution, replaying: bool) -> Self {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or(Duration::ZERO)
             .as_millis() as i64;
-        Self::starting_at(execution, replaying, version, now_ms)
+        Self::starting_at(execution, replaying, now_ms)
     }
 
     /// Creates a context whose clock starts at `started_at_ms` (milliseconds since the
@@ -591,7 +589,6 @@ impl WorkflowContext {
     pub(crate) fn starting_at(
         execution: WorkflowExecution,
         replaying: bool,
-        version: String,
         started_at_ms: i64,
     ) -> Self {
         let workflow_id = execution.workflow_id.clone();
@@ -641,7 +638,6 @@ impl WorkflowContext {
 
         let ctx = Self {
             execution,
-            version,
             step_ids: StepIds::Own,
             rand: workflow_rand,
             time: workflow_time,
@@ -2246,9 +2242,6 @@ impl WorkflowContext {
         let attempt = self.execution.attempt;
         self.register_query_handler("attempt", move || attempt);
 
-        let version = self.version.clone();
-        self.register_query_handler("version", move || version.clone());
-
         let namespace = self.execution.namespace.clone();
         self.register_query_handler("namespace", move || namespace.clone());
 
@@ -2256,7 +2249,6 @@ impl WorkflowContext {
         self.register_query_handler("task_queue", move || task_queue.clone());
 
         let exec = self.execution.clone();
-        let ver = self.version.clone();
         let rep = self.is_replaying();
         self.register_query_handler("workflow_info", move || {
             serde_json::json!({
@@ -2266,7 +2258,6 @@ impl WorkflowContext {
                 "namespace": exec.namespace,
                 "task_queue": exec.task_queue,
                 "attempt": exec.attempt,
-                "version": ver,
                 "is_replaying": rep,
             })
         });
@@ -2636,17 +2627,6 @@ impl WorkflowContext {
         taken
     }
 
-    /// Returns the workflow's version string, a metadata label only.
-    ///
-    /// It is an identifier for metrics and inventory, not a replay-safety mechanism: the
-    /// engine does not gate or route replay by version. To change workflow logic safely,
-    /// guard the change with [`patched`](Self::patched), run the new code under a new
-    /// workflow name alongside the old one, or reset the execution. Do not branch on this
-    /// value.
-    pub fn version(&self) -> &str {
-        &self.version
-    }
-
     // ========================================================================
     // Runtime and test hooks
     // ========================================================================
@@ -2669,7 +2649,7 @@ impl WorkflowContext {
     /// #     namespace: "test".to_string(),
     /// #     task_queue: "test".to_string(),
     /// # };
-    /// let mut ctx = WorkflowContext::new(execution, false, "1.0.0".to_string());
+    /// let mut ctx = WorkflowContext::new(execution, false);
     /// ctx.inject_task_result_for_test("task_1".to_string(), vec![1, 2, 3]);
     /// ```
     #[doc(hidden)]
@@ -2919,7 +2899,7 @@ mod tests {
             task_queue: "test-queue".to_string(),
         };
 
-        WorkflowContext::new(execution, false, "1.0".to_string())
+        WorkflowContext::new(execution, false)
     }
 
     // Terminal task failures
@@ -3069,7 +3049,7 @@ mod tests {
             namespace: "default".to_string(),
             task_queue: "test-queue".to_string(),
         };
-        WorkflowContext::new(execution, false, "1.0".to_string())
+        WorkflowContext::new(execution, false)
     }
 
     #[tokio::test]
@@ -3775,15 +3755,6 @@ mod tests {
     }
 
     #[test]
-    fn test_automatic_queries_version() {
-        let ctx = create_test_context();
-
-        let result = ctx.handle_query_request("version", &[]).unwrap();
-        let version: String = serde_json::from_slice(&result).unwrap();
-        assert_eq!(version, "1.0");
-    }
-
-    #[test]
     fn test_automatic_queries_namespace() {
         let ctx = create_test_context();
 
@@ -3814,7 +3785,7 @@ mod tests {
         assert_eq!(info["namespace"], "default");
         assert_eq!(info["task_queue"], "test-queue");
         assert_eq!(info["attempt"], 1);
-        assert_eq!(info["version"], "1.0");
+        assert!(info.get("version").is_none());
         assert_eq!(info["is_replaying"], false);
     }
 
@@ -3840,7 +3811,6 @@ mod tests {
             "run_id",
             "is_replaying",
             "attempt",
-            "version",
             "namespace",
             "task_queue",
             "workflow_info",
@@ -4038,22 +4008,5 @@ mod tests {
         ctx.restart_fresh().unwrap();
         let commands = ctx.take_commands();
         assert_eq!(commands.len(), 1);
-    }
-
-    // Workflow versioning tests
-
-    #[test]
-    fn test_version_basic() {
-        let execution = WorkflowExecution {
-            workflow_id: "wf-123".to_string(),
-            run_id: "run-456".to_string(),
-            workflow_type: "TestWorkflow".to_string(),
-            attempt: 1,
-            namespace: "default".to_string(),
-            task_queue: "test-queue".to_string(),
-        };
-
-        let ctx = WorkflowContext::new(execution, false, "1.2.3".to_string());
-        assert_eq!(ctx.version(), "1.2.3");
     }
 }

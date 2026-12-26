@@ -447,12 +447,7 @@ impl TestWorkflowExecutor {
         start_ms: i64,
         journal: &[Entry],
     ) -> WorkflowContext {
-        let ctx = WorkflowContext::starting_at(
-            execution.clone(),
-            !journal.is_empty(),
-            "1.0.0".to_string(),
-            start_ms,
-        );
+        let ctx = WorkflowContext::starting_at(execution.clone(), !journal.is_empty(), start_ms);
         for (position, entry) in journal.iter().enumerate() {
             // The place in the run's order of outcomes, counted from 1 as an
             // activation numbers its resolutions: which of two outcomes came first is
@@ -659,7 +654,7 @@ mod tests {
             task_queue: "test-queue".to_string(),
         };
 
-        let ctx = WorkflowContext::new(execution, false, "1.0.0".to_string());
+        let ctx = WorkflowContext::new(execution, false);
         let ctx_clone = ctx.clone();
 
         assert_eq!(ctx.workflow_id(), ctx_clone.workflow_id());

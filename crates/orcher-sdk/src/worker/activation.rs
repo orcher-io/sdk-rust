@@ -253,8 +253,7 @@ pub(crate) fn load(activation: RunActivation, namespace: &str) -> Result<Loaded,
             )
         )
     });
-    let ctx =
-        WorkflowContext::starting_at(execution, replaying, "1.0.0".to_string(), started_at_ms);
+    let ctx = WorkflowContext::starting_at(execution, replaying, started_at_ms);
     // A run the engine bound to the kernel's step-id scheme: its steps are
     // named the kernel's way and its random values come from the kernel's
     // generator, seeded from its history lineage.
@@ -1518,7 +1517,6 @@ mod tests {
                 task_queue: "orders".into(),
             },
             false,
-            "1.0".into(),
         );
         ctx.start_child_workflow("ship", 7)
             .options(child)
@@ -1681,7 +1679,6 @@ mod tests {
                 task_queue: "agents".into(),
             },
             false,
-            "1.0".into(),
         );
         let _: crate::Result<String> = crate::workflow::drive(
             &ctx,
@@ -1730,7 +1727,6 @@ mod tests {
                 task_queue: "agents".into(),
             },
             false,
-            "1.0".into(),
         );
         let llm = serde_json::json!({"kind": "llm", "provider": "openai", "model": "gpt-4o"});
         let _: crate::Result<String> = crate::workflow::drive(
@@ -1784,7 +1780,6 @@ mod tests {
                 task_queue: "agents".into(),
             },
             false,
-            "1.0".into(),
         );
         let calls = ["a", "b"].map(|question| {
             ctx.execute_task::<_, _, String>("ask_model", question)
@@ -1828,7 +1823,6 @@ mod tests {
                 task_queue: "orders".into(),
             },
             false,
-            "1.0".into(),
         );
         let _: crate::Result<u32> =
             crate::workflow::drive(&ctx, ctx.execute_task("urgent_refund", 1)).await;
