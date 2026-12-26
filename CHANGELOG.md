@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.20.0](https://github.com/orcher-io/sdk-rust/compare/v0.19.0...v0.20.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **workflow:** remove the workflow version ([#181](https://github.com/orcher-io/sdk-rust/issues/181))
+
+### Features
+
+* **workflow:** remove the workflow version ([#181](https://github.com/orcher-io/sdk-rust/issues/181)) ([5b01629](https://github.com/orcher-io/sdk-rust/commit/5b01629310e9b66e8d97be6213a41410e1693c55))
+
+
+### Bug Fixes
+
+* **workflow:** keep step ids of parallel branches on replay ([#179](https://github.com/orcher-io/sdk-rust/issues/179)) ([8f03e7e](https://github.com/orcher-io/sdk-rust/commit/8f03e7e4ff27c3fd6da8e0ab27f460b001eab273))
+* **workflow:** keep what an update changed on replay ([#182](https://github.com/orcher-io/sdk-rust/issues/182)) ([7737912](https://github.com/orcher-io/sdk-rust/commit/773791281c38e871f074b8ebbe1ad5ea46660fa1))
+
+
+### Documentation
+
+* link the Discord server ([#178](https://github.com/orcher-io/sdk-rust/issues/178)) ([73c12f0](https://github.com/orcher-io/sdk-rust/commit/73c12f068020036d8e61019fa05b7f046a819d9b))
+
 ## [0.19.0](https://github.com/orcher-io/sdk-rust/compare/v0.18.7...v0.19.0) (2026-12-26)
 
 
