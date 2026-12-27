@@ -48,6 +48,8 @@ pub struct TaskCall<'a, I, O> {
     pending: Option<(I, TaskOptions)>,
     /// An option that could not be set, returned when the call is awaited.
     refused: Option<crate::error::Error>,
+    /// The queue the task is sent to in place of the run's, for a session.
+    queue: Option<String>,
     running: Option<Pin<Box<dyn Future<Output = Result<O>> + Send + 'a>>>,
     _output: PhantomData<fn() -> O>,
 }
@@ -66,9 +68,22 @@ where
             task_name,
             pending: Some((input, TaskOptions::default())),
             refused: None,
+            queue: None,
             running: None,
             _output: PhantomData,
         }
+    }
+
+    /// Sends the task to `queue` instead of the run's queue.
+    pub(crate) fn on_queue(mut self, queue: String) -> Self {
+        self.queue = Some(queue);
+        self
+    }
+
+    /// Fails the call with `error` when it is awaited, before anything is scheduled.
+    pub(crate) fn refuse(mut self, error: crate::error::Error) -> Self {
+        self.refused.get_or_insert(error);
+        self
     }
 
     fn with(mut self, set: impl FnOnce(&mut TaskOptions)) -> Self {
@@ -171,6 +186,11 @@ where
         }
         if let Some((input, options)) = this.pending.take() {
             let (ctx, task_name) = (this.ctx, this.task_name);
+            if let Some(queue) = this.queue.take() {
+                // TaskExecution takes this override when it schedules the
+                // task, which it does when first polled, just below.
+                ctx.state.lock().unwrap().task_queue_override = Some(queue);
+            }
             this.running = Some(Box::pin(
                 TaskExecution::<I, O>::new(input)
                     .with_options(options)

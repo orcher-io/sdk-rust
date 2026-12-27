@@ -47,10 +47,10 @@
 //! }
 //! ```
 
-use crate::error::{Error, Result, WorkflowError};
+use crate::error::{Error, WorkflowError};
 use crate::task::IntoTaskName;
 use crate::workflow::command::{ScheduleTaskCommand, WorkflowCommand};
-use crate::workflow::WorkflowContext;
+use crate::workflow::{TaskCall, WorkflowContext};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::time::Duration;
 
@@ -201,7 +201,9 @@ impl<'a> SessionContext<'a> {
     /// Runs a registered task on the session's worker.
     ///
     /// Behaves like [`WorkflowContext::execute_task`], except that the task is
-    /// sent to the session's queue.
+    /// sent to the session's queue. Its options are chained the same way; set
+    /// a `queue_timeout` so the call fails instead of waiting if the session's
+    /// worker is gone.
     ///
     /// # Errors
     ///
@@ -219,30 +221,27 @@ impl<'a> SessionContext<'a> {
     /// }
     ///
     /// async fn on_session(session: &SessionContext<'_>) -> Result<String> {
-    ///     session.execute_task(transcode, "/tmp/input.mov".to_string()).await
+    ///     session
+    ///         .execute_task(transcode, "/tmp/input.mov".to_string())
+    ///         .queue_timeout(std::time::Duration::from_secs(60))
+    ///         .await
     /// }
     /// ```
-    pub async fn execute_task<T, I, O>(&self, task: T, input: I) -> Result<O>
+    pub fn execute_task<T, I, O>(&self, task: T, input: I) -> TaskCall<'a, I, O>
     where
         T: IntoTaskName,
         I: Serialize + Send + Sync + 'static,
         O: DeserializeOwned + Send + Sync + 'static,
     {
+        // Same options, metrics, logging and replay handling as a normal task.
+        let call = self.ctx.execute_task(task, input);
         if self.info.state != SessionState::Open {
-            return Err(Error::Workflow(WorkflowError::InvalidState(format!(
+            return call.refuse(Error::Workflow(WorkflowError::InvalidState(format!(
                 "Cannot execute task on session '{}': state is {:?}",
                 self.info.session_id, self.info.state
             ))));
         }
-
-        // TaskExecution consumes this override for the next task it schedules.
-        {
-            let mut state = self.ctx.state.lock().unwrap();
-            state.task_queue_override = Some(self.info.session_queue.clone());
-        }
-
-        // Same metrics, logging and replay handling as a normal task.
-        self.ctx.execute_task(task, input).await
+        call.on_queue(self.info.session_queue.clone())
     }
 
     /// Completes the session and releases the worker's session slot.
@@ -367,6 +366,89 @@ mod humantime_serde_compat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::WorkflowExecution;
+    use futures::FutureExt;
+
+    fn session(state: SessionState) -> (WorkflowContext, SessionInfo) {
+        let execution = WorkflowExecution {
+            workflow_id: "wf".to_string(),
+            run_id: "run".to_string(),
+            workflow_type: "Transcode".to_string(),
+            attempt: 1,
+            namespace: "default".to_string(),
+            task_queue: "media".to_string(),
+        };
+        let info = SessionInfo {
+            session_id: "s1".to_string(),
+            session_queue: build_session_queue("media", "worker-a"),
+            worker_identity: "worker-a".to_string(),
+            state,
+        };
+        (WorkflowContext::new(execution, false), info)
+    }
+
+    fn scheduled_then_suspended(call: TaskCall<'_, String, String>) {
+        let polled = call.now_or_never();
+        assert!(
+            matches!(
+                polled,
+                None | Some(Err(Error::Workflow(WorkflowError::Suspended { .. })))
+            ),
+            "{polled:?}"
+        );
+    }
+
+    #[test]
+    fn a_session_task_takes_chained_options_and_goes_to_the_session_queue() {
+        let (ctx, info) = session(SessionState::Open);
+        let queue = info.session_queue.clone();
+        let session = SessionContext::new(&ctx, info);
+        let call = session
+            .execute_task::<_, String, String>("transcode", "in.mov".to_string())
+            .queue_timeout(Duration::from_secs(60))
+            .priority(3);
+        // Outside a running worker the call schedules the task and suspends.
+        scheduled_then_suspended(call);
+
+        let commands = ctx.commands_for_test();
+        let scheduled = commands
+            .iter()
+            .find_map(|command| match command {
+                WorkflowCommand::ScheduleTask(task) => Some(task),
+                _ => None,
+            })
+            .expect("a scheduled task");
+        assert_eq!(scheduled.task_queue, queue);
+        assert_eq!(scheduled.queue_timeout, Some(Duration::from_secs(60)));
+        assert_eq!(scheduled.priority, 3);
+
+        // The next task outside the session goes to the run's own queue.
+        scheduled_then_suspended(ctx.execute_task::<_, String, String>("probe", "x".to_string()));
+        let commands = ctx.commands_for_test();
+        let queues: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                WorkflowCommand::ScheduleTask(task) => Some(task.task_queue.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queues, [queue.as_str(), "media"]);
+    }
+
+    #[test]
+    fn a_closed_session_refuses_a_task_without_scheduling_it() {
+        let (ctx, info) = session(SessionState::Closed);
+        let session = SessionContext::new(&ctx, info);
+        let result = session
+            .execute_task::<_, String, String>("transcode", "in.mov".to_string())
+            .now_or_never()
+            .expect("refused at once");
+        assert!(matches!(
+            result,
+            Err(Error::Workflow(WorkflowError::InvalidState(_)))
+        ));
+        assert!(ctx.commands_for_test().is_empty());
+    }
 
     #[test]
     fn test_session_options_defaults() {
