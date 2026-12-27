@@ -2028,8 +2028,6 @@ impl WorkflowContext {
             session_id: session_id.clone(),
             creation_timeout_ms: options.creation_timeout.as_millis() as u64,
             execution_timeout_ms: options.execution_timeout.as_millis() as u64,
-            max_concurrent_tasks: options.max_concurrent_tasks,
-            heartbeat_interval_ms: options.heartbeat_interval.as_millis() as u64,
         };
 
         let input_bytes = serde_json::to_vec(&input).map_err(|e| {
