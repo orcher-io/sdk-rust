@@ -31,9 +31,7 @@ async fn session_long_task(_ctx: TaskContext, secs: u64) -> Result<String> {
 /// Opens a session, runs the long task on it, and reports how the task ended.
 #[workflow(name = "session_worker_death")]
 async fn session_worker_death(ctx: WorkflowContext, secs: u64) -> Result<String> {
-    let mut session = ctx
-        .create_session(SessionOptions::default().with_heartbeat_interval(Duration::from_secs(1)))
-        .await?;
+    let mut session = ctx.create_session(SessionOptions::default()).await?;
     let outcome = match session
         .execute_task::<_, _, String>(session_long_task, secs)
         .await

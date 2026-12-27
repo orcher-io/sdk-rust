@@ -13,6 +13,14 @@ what to use in place of anything deprecated.
 - It is removed only in a major release. Before 1.0 that means a release that
   says so here; nothing deprecated is removed in 0.x without one.
 
+## Unreleased
+
+`SessionOptions::max_concurrent_tasks` and `heartbeat_interval`, with
+`with_max_concurrent_tasks()` and `with_heartbeat_interval()`, are removed.
+Nothing ever read them: a worker's sessions share one session queue, so a
+per-session limit can't be kept, and sessions send no heartbeats. Delete the
+calls. How many sessions a worker hosts is the worker's `max_sessions`.
+
 ## 0.21.0
 
 `WorkflowStatus` comes from sdk-core 0.29.0, and gains `Reset` (terminal),

@@ -81,17 +81,6 @@ pub struct SessionOptions {
     /// The session is closed after this time even if tasks are still running.
     #[serde(with = "humantime_serde_compat")]
     pub execution_timeout: Duration,
-
-    /// Maximum number of the session's tasks running at once.
-    ///
-    /// Further tasks wait in the session's queue.
-    pub max_concurrent_tasks: usize,
-
-    /// How often the session's worker reports that it is alive.
-    ///
-    /// If the worker dies, the engine notices within about twice this interval.
-    #[serde(with = "humantime_serde_compat")]
-    pub heartbeat_interval: Duration,
 }
 
 impl Default for SessionOptions {
@@ -99,8 +88,6 @@ impl Default for SessionOptions {
         Self {
             creation_timeout: Duration::from_secs(30),
             execution_timeout: Duration::from_secs(600),
-            max_concurrent_tasks: 1,
-            heartbeat_interval: Duration::from_secs(5),
         }
     }
 }
@@ -115,18 +102,6 @@ impl SessionOptions {
     /// Sets the session's total lifetime.
     pub fn with_execution_timeout(mut self, timeout: Duration) -> Self {
         self.execution_timeout = timeout;
-        self
-    }
-
-    /// Sets how many of the session's tasks may run at once.
-    pub fn with_max_concurrent_tasks(mut self, max: usize) -> Self {
-        self.max_concurrent_tasks = max;
-        self
-    }
-
-    /// Sets how often the session's worker reports that it is alive.
-    pub fn with_heartbeat_interval(mut self, interval: Duration) -> Self {
-        self.heartbeat_interval = interval;
         self
     }
 }
@@ -165,10 +140,6 @@ pub struct CreateSessionInput {
     pub creation_timeout_ms: u64,
     /// [`SessionOptions::execution_timeout`], in milliseconds.
     pub execution_timeout_ms: u64,
-    /// [`SessionOptions::max_concurrent_tasks`].
-    pub max_concurrent_tasks: usize,
-    /// [`SessionOptions::heartbeat_interval`], in milliseconds.
-    pub heartbeat_interval_ms: u64,
 }
 
 /// Input payload for the `__orcher_complete_session` internal task.
@@ -373,22 +344,16 @@ mod tests {
         let opts = SessionOptions::default();
         assert_eq!(opts.creation_timeout, Duration::from_secs(30));
         assert_eq!(opts.execution_timeout, Duration::from_secs(600));
-        assert_eq!(opts.max_concurrent_tasks, 1);
-        assert_eq!(opts.heartbeat_interval, Duration::from_secs(5));
     }
 
     #[test]
     fn test_session_options_builder() {
         let opts = SessionOptions::default()
             .with_creation_timeout(Duration::from_secs(60))
-            .with_execution_timeout(Duration::from_secs(1200))
-            .with_max_concurrent_tasks(4)
-            .with_heartbeat_interval(Duration::from_secs(10));
+            .with_execution_timeout(Duration::from_secs(1200));
 
         assert_eq!(opts.creation_timeout, Duration::from_secs(60));
         assert_eq!(opts.execution_timeout, Duration::from_secs(1200));
-        assert_eq!(opts.max_concurrent_tasks, 4);
-        assert_eq!(opts.heartbeat_interval, Duration::from_secs(10));
     }
 
     #[test]
@@ -430,14 +395,12 @@ mod tests {
             session_id: "session_1".to_string(),
             creation_timeout_ms: 30000,
             execution_timeout_ms: 600000,
-            max_concurrent_tasks: 4,
-            heartbeat_interval_ms: 5000,
         };
 
         let json = serde_json::to_string(&input).unwrap();
         let decoded: CreateSessionInput = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.session_id, "session_1");
-        assert_eq!(decoded.max_concurrent_tasks, 4);
+        assert_eq!(decoded.execution_timeout_ms, 600000);
     }
 
     #[test]
