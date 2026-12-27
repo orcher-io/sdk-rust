@@ -13,6 +13,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
 
 use super::{ClientConfig, StartWorkflowOptions, WorkflowHandle};
+use orcher_sdk_core::NamespaceSettings;
 
 /// The workflow retry policy core sends for an SDK [`RetryPolicy`].
 ///
@@ -694,6 +695,35 @@ impl Client {
             .map_err(|e| Error::from(e).with_call_context("Failed to create namespace"))
     }
 
+    /// Creates a namespace with what `settings` sets: a description, an owner
+    /// and a retention period. What it leaves out takes the engine's default.
+    ///
+    /// ```rust,no_run
+    /// # use orcher_sdk::prelude::*;
+    /// # use orcher_sdk::NamespaceSettings;
+    /// # async fn f(client: &orcher_sdk::Client) -> Result<()> {
+    /// client
+    ///     .create_namespace_with(
+    ///         "billing",
+    ///         NamespaceSettings::new()
+    ///             .with_description("Invoices and payment runs")
+    ///             .with_retention_days(30),
+    ///     )
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn create_namespace_with(
+        &self,
+        name: impl Into<String>,
+        settings: NamespaceSettings,
+    ) -> Result<orcher_sdk_core::Namespace> {
+        self.namespace_client
+            .create_namespace_with(name, settings)
+            .await
+            .map_err(|e| Error::from(e).with_call_context("Failed to create namespace"))
+    }
+
     /// Fetches a namespace by name.
     pub async fn get_namespace(
         &self,
@@ -725,6 +755,20 @@ impl Client {
     ) -> Result<orcher_sdk_core::Namespace> {
         self.namespace_client
             .update_namespace(name, description, "", 0)
+            .await
+            .map_err(|e| Error::from(e).with_call_context("Failed to update namespace"))
+    }
+
+    /// Changes what `settings` sets on a namespace: its description, owner or
+    /// retention period. What it leaves out stays as it is; a retention period
+    /// of 0 makes the namespace follow the engine's period again.
+    pub async fn update_namespace_with(
+        &self,
+        name: impl Into<String>,
+        settings: NamespaceSettings,
+    ) -> Result<orcher_sdk_core::Namespace> {
+        self.namespace_client
+            .update_namespace_with(name, settings)
             .await
             .map_err(|e| Error::from(e).with_call_context("Failed to update namespace"))
     }

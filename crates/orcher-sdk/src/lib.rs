@@ -123,8 +123,10 @@ pub use orcher_sdk_core::{
     WorkflowExecutionDescription, WorkflowExecutionInfo, WorkflowListPage, WorkflowStatus,
 };
 
-/// A namespace, as the namespace calls on [`Client`] return it.
-pub use orcher_sdk_core::Namespace;
+/// A namespace, as the namespace calls on [`Client`] return it, and what
+/// [`Client::create_namespace_with`] and [`Client::update_namespace_with`] set
+/// on one.
+pub use orcher_sdk_core::{Namespace, NamespaceSettings};
 
 /// A worker's wire measurements; see [`Worker::wire_metrics`].
 pub use orcher_sdk_core::observability::{MethodStats, WireMetricsSnapshot, WorkStats};
