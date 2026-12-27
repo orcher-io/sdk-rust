@@ -13,6 +13,25 @@ what to use in place of anything deprecated.
 - It is removed only in a major release. Before 1.0 that means a release that
   says so here; nothing deprecated is removed in 0.x without one.
 
+## 0.21.0
+
+`WorkflowStatus` comes from sdk-core 0.29.0, and gains `Reset` (terminal),
+`Pending` and `Unknown` (neither terminal nor running). It is now
+`#[non_exhaustive]`, so a status added later is not a breaking change: a
+`match` on it needs a wildcard arm.
+
+```rust
+match handle.status().await? {
+    WorkflowStatus::Running | WorkflowStatus::Pending => { /* still going */ }
+    WorkflowStatus::Completed => { /* done */ }
+    _ => { /* ended another way, or a status this version doesn't know */ }
+}
+```
+
+A status this version does not know used to read as `Running`; it now reads
+as `Unknown`, so code waiting for a run to leave `Running` is not kept waiting
+on a run that ended.
+
 ## 0.20.0
 
 `WorkflowContext::version()` is removed, along with the built-in `version`
