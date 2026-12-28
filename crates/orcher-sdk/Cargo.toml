@@ -14,7 +14,7 @@ categories = ["asynchronous", "concurrency", "network-programming"]
 
 [dependencies]
 # The kernel and worker host every SDK runs on, and the clients.
-orcher-sdk-core = "0.29.0"
+orcher-sdk-core = "0.29.1"
 # The kernel and host protocol messages this SDK exchanges with the worker
 # host, encoded, at the protocol version it implements. Core's API speaks
 # them as bytes, so a newer orcher-proto is this SDK's choice to adopt, not
@@ -65,6 +65,9 @@ ctor = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tokio-test = "0.4"
+# The engine's namespace messages at the version sdk-core 0.29.1 sends, for a
+# fake engine in the namespace tests.
+engine-proto = { package = "orcher-proto", version = "0.43" }
 tempfile = "3"
 criterion = "0.5"
 mockall = "0.12"
