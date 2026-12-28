@@ -19,13 +19,17 @@ them against this SDK's worker. This directory holds what is this SDK's own:
 - `src/catalog.rs`: the workflows and tasks this worker serves, by the names
   `verify/scenarios.json` uses. Each workflow returns a JSON result
   describing the durable behavior it observed.
-- `src/main.rs`: the driver. It starts the worker, has orcher-verify run the
-  shared scenarios against it, then runs the scenarios orcher-verify skips
-  because they need workers of this harness's own, and checks the worker's
-  wire metrics. It exits non-zero on any failure.
-- `harness-scenarios.json`: those harness-only scenarios
-  (`cancel_queued_task`, `worker_crash`), copied from sdk-core's file.
+- `src/main.rs`: the contract worker (the `orcher-contract` binary).
+  orcher-verify starts it itself, once for each queue a scenario needs, as
+  sdk-core's verify/README.md describes under "The worker command", and stops
+  it with SIGTERM. It serves the catalog on `ORCHER_TASK_QUEUE`, runs no tasks
+  with `ORCHER_CONTRACT_NO_TASKS=1`, and with `ORCHER_CONTRACT_WIRE_REPORT`
+  writes, when stopped, whether its own wire measurements add up.
+- `run.sh`: runs every scenario against this worker, then checks the wire
+  reports (`check-wire-reports.sh`). It exits non-zero on any failure.
 - `orcher-verify.rev`: the sdk-core commit orcher-verify is installed from.
+  CI runs sdk-core's contract action at the same commit, and checks the two
+  agree.
 - `src/bin/`: standalone checks that do not fit the scenario format
   (`long_wait`, `stress`, `tenancy`).
 
@@ -63,10 +67,10 @@ Then, from the repository root:
 `ORCHER_VERIFY` to an orcher-verify binary to use that one instead.
 
 The workers poll for their work by default. Set
-`ORCHER_CONTRACT_TRANSPORT=stream` (or pass `--transport stream`) to run them
+`ORCHER_CONTRACT_TRANSPORT=stream` to run them
 on the worker session's stream instead, against an engine that serves it
 (`ORCHER_WORKER_SESSIONS_ENABLED=true`); the wire-metrics check then expects
-the session opened and no polls. The engine's CI runs the suite on both.
+the session opened and no polls. The engine's CI runs `run.sh` on both.
 
 ## Adding a scenario
 
@@ -74,7 +78,8 @@ the session opened and no polls. The engine's CI runs the suite on both.
    judgement if it needs a new kind.
 2. Add the workflow (and any tasks) to `src/catalog.rs` here, and to the
    other SDKs' catalogs, with the same names and result shapes.
-3. Move `orcher-verify.rev` to the sdk-core commit that has it.
+3. Move `orcher-verify.rev`, and the contract action's commit in
+   `.github/workflows/ci.yml`, to the sdk-core commit that has it.
 
 Result matching is structural: a scenario asserts only the fields it lists, and
 extra fields in the actual result are ignored. A scenario with `result_exact`
