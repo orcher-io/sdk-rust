@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.21.0](https://github.com/orcher-io/sdk-rust/compare/v0.20.0...v0.21.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **workflow:** remove the session options nothing reads ([#187](https://github.com/orcher-io/sdk-rust/issues/187))
+* **client:** read reset, pending and unknown run statuses, on sdk-core 0.29.0 ([#184](https://github.com/orcher-io/sdk-rust/issues/184))
+
+### Features
+
+* **client:** read reset, pending and unknown run statuses, on sdk-core 0.29.0 ([#184](https://github.com/orcher-io/sdk-rust/issues/184)) ([8eeb9b4](https://github.com/orcher-io/sdk-rust/commit/8eeb9b40ea3f139f76c563788e593487d8eb01ee))
+* **client:** set a namespace's description, owner and retention, on sdk-core 0.29.1 ([#188](https://github.com/orcher-io/sdk-rust/issues/188)) ([3c35aaf](https://github.com/orcher-io/sdk-rust/commit/3c35aaf8026264785b61b48618ac0cf593eb1f31))
+* **workflow:** chain task options on session.execute_task ([#186](https://github.com/orcher-io/sdk-rust/issues/186)) ([3d5f7ab](https://github.com/orcher-io/sdk-rust/commit/3d5f7ab21f6b5e5f9b10de144ec79cc38d9c4030))
+* **workflow:** remove the session options nothing reads ([#187](https://github.com/orcher-io/sdk-rust/issues/187)) ([7db6c11](https://github.com/orcher-io/sdk-rust/commit/7db6c11d7a5f6e44b2cea97985af71917d222756))
+
 ## [0.20.0](https://github.com/orcher-io/sdk-rust/compare/v0.19.0...v0.20.0) (2026-12-26)
 
 
