@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.1](https://github.com/orcher-io/sdk-rust/compare/v0.21.0...v0.21.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* give each event a workflow sends its own number ([#191](https://github.com/orcher-io/sdk-rust/issues/191)) ([3985d99](https://github.com/orcher-io/sdk-rust/commit/3985d99039ba257c26242b376f041b8d8412251c))
+* move to sdk-core 0.29.2 and run the shared contract scenarios in CI ([#189](https://github.com/orcher-io/sdk-rust/issues/189)) ([e008d1c](https://github.com/orcher-io/sdk-rust/commit/e008d1cd268693850f634a4219f715039b7d5286))
+
 ## [0.21.0](https://github.com/orcher-io/sdk-rust/compare/v0.20.0...v0.21.0) (2026-12-28)
 
 
