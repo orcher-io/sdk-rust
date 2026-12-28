@@ -826,8 +826,11 @@ pub(crate) fn kernel_command(
                 ..Default::default()
             }),
         ),
+        // Numbered as the call it is: the kernel names the send's step by
+        // its number, and the engine sends each step once, so two sends
+        // given one number were one send.
         WorkflowCommand::SendEvent(event) => (
-            0,
+            event.sequence as u32,
             String::new(),
             command::What::SendEvent(kernel::SendEvent {
                 workflow_id: event.workflow_id,
@@ -2192,5 +2195,26 @@ mod tests {
                 (0, "complete".to_string(), false),
             ]
         );
+    }
+
+    /// Each event a run sends is its own step: sent twice with one number,
+    /// the engine took the second for the first again and dropped it.
+    #[test]
+    fn each_sent_event_carries_its_own_number() {
+        use crate::workflow::SendEventCommand;
+        let send = |sequence: u64| {
+            kernel_command(
+                WorkflowCommand::SendEvent(SendEventCommand {
+                    sequence,
+                    workflow_id: "child".to_string(),
+                    event_name: "step".to_string(),
+                    data: b"1".to_vec(),
+                }),
+                "orders",
+                true,
+            )
+        };
+        let numbers: Vec<u64> = [3, 5, 7].into_iter().map(|seq| send(seq).seq).collect();
+        assert_eq!(numbers, vec![3, 5, 7]);
     }
 }
