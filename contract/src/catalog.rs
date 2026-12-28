@@ -1006,38 +1006,36 @@ pub async fn cancel_saga(ctx: WorkflowContext, input: KeyedInput) -> Result<Comp
 // before the request, that no worker had started, never starts.
 // ---------------------------------------------------------------------------
 
-/// Keys whose queued task's handler ran. It must never run: the harness
-/// starts a worker able to run it only after the cancellation.
-pub static QUEUED_TASK_RAN: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::LazyLock::new(Default::default);
-
-/// Keys whose cleanup task ran.
-pub static CLEANUP_RAN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-    std::sync::LazyLock::new(Default::default);
-
-/// How the workflow's wait on its queued task ended, by key.
-pub static QUEUED_TASK_WAIT: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, String>>,
-> = std::sync::LazyLock::new(Default::default);
+/// What the cleanup task is given: the key, and how the workflow's wait on
+/// its queued task ended.
+#[derive(Serialize, Deserialize)]
+pub struct CleanupInput {
+    pub key: String,
+    pub queued_task_wait: String,
+}
 
 /// The task the workflow queues before it is cancelled. Retries are allowed,
-/// so only the cancellation can be what keeps it from running.
+/// so only the cancellation can be what keeps it from running. orcher-verify
+/// judges from the engine that it never started.
 #[task(retry = 3)]
-pub async fn cancel_queued(_ctx: TaskContext, input: KeyedInput) -> Result<String> {
-    QUEUED_TASK_RAN.lock().unwrap().insert(input.key);
+pub async fn cancel_queued(_ctx: TaskContext, _input: KeyedInput) -> Result<String> {
     Ok("ran".to_string())
 }
 
-/// The cleanup the workflow runs once told it is cancelled.
+/// The cleanup the workflow runs once told it is cancelled. It reports how the
+/// workflow's wait ended in one heartbeat's details, which orcher-verify reads
+/// from the engine.
 #[task(retry = 1)]
-pub async fn cancel_queued_cleanup(_ctx: TaskContext, input: KeyedInput) -> Result<String> {
-    CLEANUP_RAN.lock().unwrap().insert(input.key);
+pub async fn cancel_queued_cleanup(ctx: TaskContext, input: CleanupInput) -> Result<String> {
+    ctx.heartbeat_with_details(Some(
+        serde_json::json!({ "queued_task_wait": input.queued_task_wait }),
+    ))
+    .await?;
     Ok("cleaned".to_string())
 }
 
-/// Parks on a task no worker can start yet; when the wait ends, records how,
-/// runs cleanup, and lets the cancellation end the run.
+/// Parks on a task no worker can start yet; when the wait ends, passes how
+/// to the cleanup, runs it, and lets the cancellation end the run.
 #[workflow(name = "cancel_queued_task")]
 pub async fn cancel_queued_task(ctx: WorkflowContext, input: KeyedInput) -> Result<String> {
     mark_parked(&input.key);
@@ -1049,7 +1047,7 @@ pub async fn cancel_queued_task(ctx: WorkflowContext, input: KeyedInput) -> Resu
             },
         )
         .await;
-    let wait = match queued {
+    let queued_task_wait = match queued {
         Ok(_) => "completed".to_string(),
         Err(Error::Workflow(WorkflowError::Canceled)) => "cancellation".to_string(),
         Err(Error::Workflow(WorkflowError::TaskFailed { reason, .. })) => {
@@ -1058,12 +1056,14 @@ pub async fn cancel_queued_task(ctx: WorkflowContext, input: KeyedInput) -> Resu
         // Suspension, while the task is queued, passes through.
         Err(other) => return Err(other),
     };
-    QUEUED_TASK_WAIT
-        .lock()
-        .unwrap()
-        .insert(input.key.clone(), wait);
     let _: String = ctx
-        .execute_task(cancel_queued_cleanup, KeyedInput { key: input.key })
+        .execute_task(
+            cancel_queued_cleanup,
+            CleanupInput {
+                key: input.key,
+                queued_task_wait,
+            },
+        )
         .await?;
     Err(Error::Workflow(WorkflowError::Canceled))
 }
