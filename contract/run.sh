@@ -44,6 +44,7 @@ cargo build -q -p orcher-contract --bin orcher-contract
 WORKER="$(cargo metadata --format-version 1 --no-deps \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/orcher-contract"
 
+QUEUE="contract-$$"
 REPORTS="$(mktemp -d "${TMPDIR:-/tmp}/orcher-contract-wire.XXXXXX")"
 trap 'rm -rf "$REPORTS"' EXIT
 
@@ -54,9 +55,10 @@ ORCHER_CONTRACT_TRANSPORT="$TRANSPORT" ORCHER_CONTRACT_WIRE_REPORT="$REPORTS" \
     --server-url "$SERVER_URL" \
     --namespace "${ORCHER_NAMESPACE:-contract}" \
     --sdk rust \
+    --task-queue "$QUEUE" \
     --worker-command "$WORKER" \
     "$@" || status=$?
 
-# The workers that ran tasks checked their own wire measurements when stopped.
-contract/check-wire-reports.sh "$REPORTS" || status=1
+# The worker that served the suite checked its own wire measurements when stopped.
+contract/check-wire-reports.sh "$REPORTS" "$QUEUE" || status=1
 exit "$status"

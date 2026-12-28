@@ -56,7 +56,11 @@ struct Args {
 
     /// Serve workflows and actors, and run no tasks: a task scheduled on the
     /// queue then waits for another worker.
-    #[arg(long, env = "ORCHER_CONTRACT_NO_TASKS")]
+    #[arg(
+        long,
+        env = "ORCHER_CONTRACT_NO_TASKS",
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
     no_tasks: bool,
 
     /// A directory to write, when stopped, whether this worker's wire
