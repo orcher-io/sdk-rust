@@ -1570,3 +1570,77 @@ pub async fn several_arguments(
         "task_received": task_received,
     }))
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct ChildrenInput {
+    pub children: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ReceivedList {
+    pub received: Vec<serde_json::Value>,
+}
+
+/// Waits for one `contract_event` and returns its payload.
+#[workflow(name = "child_waits_for_event")]
+pub async fn child_waits_for_event(
+    ctx: WorkflowContext,
+    _input: Empty,
+) -> Result<serde_json::Value> {
+    ctx.wait_for_event("contract_event").await
+}
+
+/// Starts `children` children, sends each one `contract_event` carrying its
+/// index in the same turn, and returns what each child received, in order.
+#[workflow(name = "parent_sends_every_child_an_event")]
+pub async fn parent_sends_every_child_an_event(
+    ctx: WorkflowContext,
+    input: ChildrenInput,
+) -> Result<ReceivedList> {
+    let mut children = Vec::new();
+    for _ in 0..input.children {
+        children.push(
+            ctx.start_child_workflow("child_waits_for_event", Empty::default())
+                .await?,
+        );
+    }
+    for (i, child) in children.iter().enumerate() {
+        child.send_event("contract_event", i).await?;
+    }
+    let mut received = Vec::new();
+    for child in &children {
+        received.push(child.result().await?);
+    }
+    Ok(ReceivedList { received })
+}
+
+/// Waits for `first`, `second` and `third`, in that order, and returns their
+/// payloads.
+#[workflow(name = "child_waits_for_three_events")]
+pub async fn child_waits_for_three_events(
+    ctx: WorkflowContext,
+    _input: Empty,
+) -> Result<ReceivedList> {
+    let mut received = Vec::new();
+    for name in ["first", "second", "third"] {
+        received.push(ctx.wait_for_event(name).await?);
+    }
+    Ok(ReceivedList { received })
+}
+
+/// Sends one child `first` and `second` in one turn, sleeps a second, sends
+/// `third`, and returns what the child received.
+#[workflow(name = "parent_sends_one_child_three_events")]
+pub async fn parent_sends_one_child_three_events(
+    ctx: WorkflowContext,
+    _input: Empty,
+) -> Result<ReceivedList> {
+    let child = ctx
+        .start_child_workflow("child_waits_for_three_events", Empty::default())
+        .await?;
+    child.send_event("first", 1).await?;
+    child.send_event("second", 2).await?;
+    ctx.sleep(std::time::Duration::from_secs(1)).await?;
+    child.send_event("third", 3).await?;
+    child.result().await
+}
