@@ -15,6 +15,13 @@ what to use in place of anything deprecated.
 
 ## Unreleased
 
+This release builds on sdk-core 0.30.0. A crate that also depends on
+`orcher-sdk-core` must move to 0.30 with it, because this SDK re-exports its
+types. sdk-core now refuses a workflow answer in which two calls share a step,
+and waits a little before handing back an activation it could not process, in
+place of handing it back at once. Workflows written with this SDK never do
+the first, so there is nothing to change in your code.
+
 `SessionOptions::max_concurrent_tasks` and `heartbeat_interval`, with
 `with_max_concurrent_tasks()` and `with_heartbeat_interval()`, are removed.
 Nothing ever read them: a worker's sessions share one session queue, so a
