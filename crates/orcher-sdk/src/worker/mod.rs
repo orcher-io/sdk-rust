@@ -42,6 +42,7 @@ mod activation;
 mod builder;
 mod live_runs;
 mod pressure;
+mod run_hooks;
 pub mod runtime;
 
 #[cfg(test)]
@@ -74,7 +75,6 @@ use crate::error::{Error, Result};
 #[cfg(feature = "auto-register")]
 use orcher_proto::host::v1::{actor_result, ActorMode, ActorOperation, ActorResult};
 use orcher_proto::host::v1::{task_outcome, TaskAssignment};
-use orcher_proto::kernel::v1::run_activation_result;
 use orcher_proto::prost::Message;
 use orcher_sdk_core::observability::WireMetricsSnapshot;
 use orcher_sdk_core::{EncodedHost, Host, HostConfig, Registrations};
@@ -769,6 +769,7 @@ async fn run_workflows(
     namespace: String,
 ) {
     let room = Arc::new(tokio::sync::Semaphore::new(limit.max(1)));
+    let clocks = Arc::new(run_hooks::RunClocks::default());
     loop {
         let Ok(permit) = Arc::clone(&room).acquire_owned().await else {
             return;
@@ -776,11 +777,12 @@ async fn run_workflows(
         let Some(encoded) = host.next_activation().await else {
             return;
         };
-        let (host, runtime, interceptors, namespace) = (
+        let (host, runtime, interceptors, namespace, clocks) = (
             host.clone(),
             Arc::clone(&runtime),
             Arc::clone(&interceptors),
             namespace.clone(),
+            Arc::clone(&clocks),
         );
         tokio::spawn(async move {
             // What the host hands over is answered whether or not it can be
@@ -798,33 +800,38 @@ async fn run_workflows(
                 }
             };
             let run = activation.run.clone().unwrap_or_default();
-            let ictx = orcher_sdk_core::interceptor::InterceptorContext::workflow(
+            let mut ictx = orcher_sdk_core::interceptor::InterceptorContext::workflow(
                 &run.workflow_id,
                 &run.workflow_type,
                 1,
                 &namespace,
                 &run.task_queue,
             );
+            ictx.metadata.insert("run_id".into(), run.run_id.clone());
+            // The interceptors hear of a run once when it begins and once when
+            // it ends, however many activations it takes.
+            let begins = run_hooks::begins_run(&activation);
+            clocks.note(&run.run_id, &activation);
             let span = interceptors.execution_span(&ictx);
-            span.in_scope(|| interceptors.before_execution(&ictx));
+            if begins {
+                span.in_scope(|| interceptors.before_execution(&ictx));
+            }
             let start = std::time::Instant::now();
             let answer = runtime
                 .run_activation_reporting(activation, host.clone())
                 .instrument(span.clone())
                 .await;
-            let duration_ms = start.elapsed().as_millis() as u64;
-            span.in_scope(|| match &answer.outcome {
-                Some(run_activation_result::Outcome::Commands(_)) => {
-                    interceptors.after_execution(&ictx, duration_ms)
-                }
-                Some(run_activation_result::Outcome::WorkflowFailed(failure)) => {
-                    interceptors.on_error(&ictx, &failure.message, duration_ms)
-                }
-                Some(run_activation_result::Outcome::ProtocolError(error)) => {
-                    interceptors.on_error(&ictx, &error.message, duration_ms)
-                }
-                None => interceptors.on_error(&ictx, "no outcome", duration_ms),
-            });
+            if let Some(end) = run_hooks::run_end(&answer) {
+                let took = clocks.ended(&run.run_id).unwrap_or_else(|| start.elapsed());
+                let duration_ms = took.as_millis() as u64;
+                ictx.metadata.insert("outcome".into(), end.outcome().into());
+                span.in_scope(|| match &end {
+                    run_hooks::RunEnd::Failed(message) => {
+                        interceptors.on_error(&ictx, message, duration_ms)
+                    }
+                    _ => interceptors.after_execution(&ictx, duration_ms),
+                });
+            }
             drop(span);
             if let Err(e) = host.complete_activation(&answer.encode_to_vec()).await {
                 tracing::error!(error = %e, "Failed to hand the workflow activation's answer back");
@@ -874,13 +881,18 @@ async fn run_tasks(
                 .as_ref()
                 .map(|run| run.task_queue.clone())
                 .unwrap_or_default();
-            let ictx = orcher_sdk_core::interceptor::InterceptorContext::task(
+            let mut ictx = orcher_sdk_core::interceptor::InterceptorContext::task(
                 &assignment.task_id,
                 &assignment.task_type,
                 assignment.attempt.max(1),
                 &namespace,
                 &task_queue,
             );
+            if let Some(run) = assignment.run.as_ref() {
+                ictx.metadata.insert("run_id".into(), run.run_id.clone());
+                ictx.metadata
+                    .insert("workflow_id".into(), run.workflow_id.clone());
+            }
             let span = interceptors.execution_span(&ictx);
             span.in_scope(|| interceptors.before_execution(&ictx));
             let start = std::time::Instant::now();
