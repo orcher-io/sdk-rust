@@ -2,10 +2,14 @@
 
 use orcher_sdk_core::interceptor::{InterceptorContext, InterceptorHook};
 
-/// Logs lifecycle events for every workflow and task execution.
+/// Logs when each workflow run and task attempt starts and ends.
 ///
-/// Events go through the `tracing` crate: `INFO` for starts and completions,
-/// `ERROR` for failures.
+/// A workflow run is logged once when it starts and once when it ends,
+/// however many activations it takes, with its duration in seconds from its
+/// start. Inputs and results are never logged: they can hold personal data
+/// or be encrypted. Events go through the `tracing` crate: `INFO` for
+/// starts, completions, cancellations and fresh restarts, `ERROR` for
+/// failures.
 ///
 /// ## Example
 ///
@@ -31,6 +35,14 @@ impl Default for LoggingInterceptor {
     }
 }
 
+fn run_id(ctx: &InterceptorContext) -> &str {
+    ctx.metadata.get("run_id").map(String::as_str).unwrap_or("")
+}
+
+fn seconds(duration_ms: u64) -> String {
+    format!("{:.3}s", duration_ms as f64 / 1000.0)
+}
+
 impl InterceptorHook for LoggingInterceptor {
     fn name(&self) -> &str {
         "logging"
@@ -40,21 +52,28 @@ impl InterceptorHook for LoggingInterceptor {
         tracing::info!(
             operation = %ctx.operation_type,
             id = %ctx.operation_id,
+            run = %run_id(ctx),
             name = %ctx.operation_name,
             attempt = ctx.attempt,
             task_queue = %ctx.task_queue,
-            "Starting execution"
+            "Execution started"
         );
     }
 
     fn after_execution(&self, ctx: &InterceptorContext, duration_ms: u64) {
+        let message = match ctx.metadata.get("outcome").map(String::as_str) {
+            Some("cancelled") => "Execution cancelled",
+            Some("restarted_fresh") => "Execution restarted fresh",
+            _ => "Execution completed",
+        };
         tracing::info!(
             operation = %ctx.operation_type,
             id = %ctx.operation_id,
+            run = %run_id(ctx),
             name = %ctx.operation_name,
             attempt = ctx.attempt,
-            duration_ms = duration_ms,
-            "Execution completed"
+            duration = %seconds(duration_ms),
+            "{message}"
         );
     }
 
@@ -62,9 +81,10 @@ impl InterceptorHook for LoggingInterceptor {
         tracing::error!(
             operation = %ctx.operation_type,
             id = %ctx.operation_id,
+            run = %run_id(ctx),
             name = %ctx.operation_name,
             attempt = ctx.attempt,
-            duration_ms = duration_ms,
+            duration = %seconds(duration_ms),
             error = %error,
             "Execution failed"
         );
