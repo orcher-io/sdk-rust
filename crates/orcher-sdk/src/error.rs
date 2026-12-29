@@ -298,19 +298,19 @@ impl std::fmt::Display for Severity {
 #[non_exhaustive]
 pub enum Error {
     /// Workflow execution error
-    #[error("Workflow error: {0}")]
+    #[error(transparent)]
     Workflow(#[from] WorkflowError),
 
     /// Task execution error
-    #[error("Task error: {0}")]
+    #[error(transparent)]
     Task(#[from] TaskError),
 
     /// Client operation error
-    #[error("Client error: {0}")]
+    #[error(transparent)]
     Client(#[from] ClientError),
 
     /// Worker error
-    #[error("Worker error: {0}")]
+    #[error(transparent)]
     Worker(#[from] WorkerError),
 
     /// Actor operation error
@@ -1797,6 +1797,34 @@ impl WorkerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failure reads once, without the kind of error repeated in front of
+    /// it at each level it passes through.
+    #[test]
+    fn an_error_says_what_failed_once() {
+        let task = Error::from(WorkflowError::TaskFailed {
+            task_type: "ship".into(),
+            attempts: 3,
+            reason: "the carrier doesn't answer".into(),
+            error_type: "CarrierDown".into(),
+            code: TaskFailureCode::default(),
+        });
+        let reason = task.to_string();
+        assert_eq!(
+            reason,
+            "Task 'ship' failed after 3 attempts: the carrier doesn't answer"
+        );
+        let run = Error::from(WorkflowError::ExecutionFailed(reason));
+        assert_eq!(
+            run.to_string(),
+            "Workflow failed: Task 'ship' failed after 3 attempts: the carrier doesn't answer"
+        );
+        let task = Error::from(TaskError::application(
+            "CarrierDown",
+            "the carrier doesn't answer",
+        ));
+        assert_eq!(task.to_string(), "the carrier doesn't answer");
+    }
 
     #[test]
     fn test_is_suspend_only_true_for_suspended() {

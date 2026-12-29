@@ -1,6 +1,6 @@
 //! Interceptor chain that manages and invokes multiple interceptors.
 
-use super::TracingInterceptor;
+use super::{LoggingInterceptor, TracingInterceptor};
 use orcher_sdk_core::interceptor::{InterceptorContext, InterceptorHook};
 use std::any::Any;
 use std::sync::Arc;
@@ -15,6 +15,9 @@ pub struct InterceptorChain {
     interceptors: Vec<Arc<dyn InterceptorHook>>,
     /// A [`TracingInterceptor`] was added: executions run in its span.
     spans: bool,
+    /// A [`LoggingInterceptor`] was added: it logs each failed attempt, so
+    /// the worker does not log it again.
+    logs_failures: bool,
 }
 
 impl InterceptorChain {
@@ -23,6 +26,7 @@ impl InterceptorChain {
         Self {
             interceptors: Vec::new(),
             spans: false,
+            logs_failures: false,
         }
     }
 
@@ -30,6 +34,9 @@ impl InterceptorChain {
     pub fn add(&mut self, interceptor: impl InterceptorHook + 'static) {
         if (&interceptor as &dyn Any).is::<TracingInterceptor>() {
             self.spans = true;
+        }
+        if (&interceptor as &dyn Any).is::<LoggingInterceptor>() {
+            self.logs_failures = true;
         }
         self.interceptors.push(Arc::new(interceptor));
     }
@@ -58,6 +65,11 @@ impl InterceptorChain {
         } else {
             tracing::Span::none()
         }
+    }
+
+    /// Whether a [`LoggingInterceptor`] logs each failed attempt.
+    pub(crate) fn logs_failures(&self) -> bool {
+        self.logs_failures
     }
 
     /// Call `before_execution` on all interceptors (in order).
@@ -101,6 +113,18 @@ impl std::fmt::Debug for InterceptorChain {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// The worker logs a failed attempt itself only when no logging
+    /// interceptor does.
+    #[test]
+    fn a_logging_interceptor_takes_over_logging_failed_attempts() {
+        let mut chain = InterceptorChain::new();
+        assert!(!chain.logs_failures());
+        chain.add(TracingInterceptor::new());
+        assert!(!chain.logs_failures());
+        chain.add(LoggingInterceptor::new());
+        assert!(chain.logs_failures());
+    }
 
     struct CountingInterceptor {
         name: &'static str,

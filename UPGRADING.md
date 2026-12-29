@@ -59,6 +59,19 @@ The built-in interceptors now work the same way in every Orcher SDK:
   `interceptor::otel::RunIdGenerator` on the tracer provider so that span has
   the ID the other spans name as their parent.
 
+A failure now reads once. `Error`'s `Workflow`, `Task`, `Client` and
+`Worker` variants show the error they hold, without "Workflow error: " or
+"Task error: " in front of it, so a run whose task failed for good ends with
+`Workflow failed: Task 'ship' failed after 3 attempts: the carrier doesn't
+answer`, where it said `Workflow error: Workflow failed: Workflow error: Task
+'ship' failed after 3 attempts: …`. Code that matched on the old words should
+match on the variants instead.
+
+A failed task attempt is now logged as a warning (`task failed`, with the
+task, its attempt and the error), as in Go, unless a `LoggingInterceptor`
+already logs it. A cancelled task is not logged. `TaskError` is now in the
+prelude.
+
 ## 0.21.0
 
 `WorkflowStatus` comes from sdk-core 0.29.0, and gains `Reset` (terminal),

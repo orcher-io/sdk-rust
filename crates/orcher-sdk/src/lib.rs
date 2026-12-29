@@ -152,7 +152,7 @@ pub use orcher_sdk_macros::Payload;
 /// `use anyhow::Result;` overrides the prelude's `Result`, so do not import both
 /// in workflow and task modules.
 pub mod prelude {
-    pub use crate::error::{Error, ErrorCode, Result, Severity};
+    pub use crate::error::{Error, ErrorCode, Result, Severity, TaskError};
 
     // Workflow and task contexts
     pub use crate::task::{Task, TaskContext};
