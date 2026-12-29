@@ -28,7 +28,9 @@ mod tracing_interceptor;
 
 pub use chain::InterceptorChain;
 pub use logging::LoggingInterceptor;
-pub use metrics::MetricsInterceptor;
-pub use tracing_interceptor::TracingInterceptor;
+pub use metrics::{names as metric_names, ExecutionStats, MetricsInterceptor, MetricsSnapshot};
+#[cfg(feature = "opentelemetry")]
+pub use tracing_interceptor::otel;
+pub use tracing_interceptor::{run_trace_ids, TracingInterceptor};
 
 pub use orcher_sdk_core::interceptor::{InterceptorContext, InterceptorHook, OperationType};

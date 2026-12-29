@@ -28,6 +28,37 @@ Nothing ever read them: a worker's sessions share one session queue, so a
 per-session limit can't be kept, and sessions send no heartbeats. Delete the
 calls. How many sessions a worker hosts is the worker's `max_sessions`.
 
+The built-in interceptors now work the same way in every Orcher SDK:
+
+- A workflow run reaches the interceptors once when it starts and once when it
+  ends, not once per activation. `before_execution` runs on the activation
+  that starts the run (not on one that replays it), and `after_execution` or
+  `on_error` on the one that ends it. The duration counts from when the run
+  started. A run that is cancelled or restarted fresh goes to
+  `after_execution` with `outcome` set to `cancelled` or `restarted_fresh` in
+  the context's metadata; a completed one has `completed`. The metadata also
+  carries `run_id`, and a task's carries its run's `run_id` and
+  `workflow_id`. Your own `InterceptorHook` sees the same calls.
+- `MetricsSnapshot` changes shape: `workflows` and `tasks` are
+  `ExecutionStats` with `started`, `completed`, `failed`, `cancelled`,
+  `restarted_fresh`, `retries` and `seconds`, and `by_workflow_type` and
+  `by_task_name` hold the same per name. `snap.workflow_started` becomes
+  `snap.workflows.started`, and `workflow_total_ms` becomes
+  `workflows.seconds`, in seconds. A cancelled or restarted run is not
+  counted as failed. `interceptor::metric_names` has the names to export them
+  under, `orcher.worker.workflow.duration` and so on, labelled
+  `orcher.workflow.type`, `orcher.task.name` and `orcher.outcome`.
+- `LoggingInterceptor` logs a run's start and end once, with `run`, the
+  outcome, and `duration` in seconds in place of `duration_ms`.
+- The new `opentelemetry` feature makes each workflow run one OpenTelemetry
+  trace, whose IDs come from the run ID as in every Orcher SDK
+  (`interceptor::run_trace_ids`). With `TracingInterceptor` in the chain and a
+  `tracing-opentelemetry` layer, the spans of a run's activations and tasks
+  join that trace, and a `workflow.<type>` span from the run's start to its
+  end is sent through `opentelemetry::global` when the run ends. Install
+  `interceptor::otel::RunIdGenerator` on the tracer provider so that span has
+  the ID the other spans name as their parent.
+
 ## 0.21.0
 
 `WorkflowStatus` comes from sdk-core 0.29.0, and gains `Reset` (terminal),
