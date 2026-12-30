@@ -66,11 +66,16 @@ A failure now reads once. `Error`'s `Workflow`, `Task`, `Client` and
 answer`, where it said `Workflow error: Workflow failed: Workflow error: Task
 'ship' failed after 3 attempts: …`. Code that matched on the old words should
 match on the variants instead.
+The same four variants now also pass `source()` through: it returns the
+held error's own source, not the held error. Code that walks `source()` to
+find a `TaskError` or `WorkflowError` should match on the variant instead.
 
 A failed task attempt is now logged as a warning (`task failed`, with the
 task, its attempt and the error), as in Go, unless a `LoggingInterceptor`
-already logs it. A cancelled task is not logged. `TaskError` is now in the
-prelude.
+already logs it. A cancelled task is not logged. The warning carries the
+task's error message, so keep personal data out of error messages, or turn
+the `orcher_sdk::worker::runtime` target down to `error` in your tracing
+filter. `TaskError` is now in the prelude.
 
 ## 0.21.0
 
