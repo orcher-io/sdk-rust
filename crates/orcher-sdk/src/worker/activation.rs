@@ -2217,4 +2217,27 @@ mod tests {
         let numbers: Vec<u64> = [3, 5, 7].into_iter().map(|seq| send(seq).seq).collect();
         assert_eq!(numbers, vec![3, 5, 7]);
     }
+
+    /// A run of many parallel branches replays in time that grows with the
+    /// branches, not their square: handing a branch its outcome wakes that
+    /// branch alone. Before, 2,000 branches took seconds.
+    #[tokio::test]
+    async fn many_parallel_branches_replay_quickly() {
+        let branches = 2_000;
+        let ids: Vec<String> = (0..branches).map(|i| format!("task-{i}")).collect();
+        let settled: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "1")).collect();
+        let ctx = load(with_history(&settled, &[]), "contract").unwrap().ctx;
+        let started = std::time::Instant::now();
+        let calls: Vec<_> = (0..branches)
+            .map(|_| ctx.execute_task_by_name::<u32, u32>("charge", 1))
+            .collect();
+        let results: crate::Result<Vec<u32>> =
+            crate::workflow::drive(&ctx, futures::future::try_join_all(calls)).await;
+        assert_eq!(results.unwrap(), vec![1; branches]);
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_secs(3),
+            "{branches} branches took {took:?}"
+        );
+    }
 }
