@@ -897,7 +897,7 @@ async fn run_tasks(
             span.in_scope(|| interceptors.before_execution(&ictx));
             let start = std::time::Instant::now();
             let outcome = runtime
-                .execute_assignment(assignment, &host)
+                .execute_assignment(assignment, &host, !interceptors.logs_failures())
                 .instrument(span.clone())
                 .await;
             let duration_ms = start.elapsed().as_millis() as u64;

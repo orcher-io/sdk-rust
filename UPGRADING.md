@@ -59,6 +59,34 @@ The built-in interceptors now work the same way in every Orcher SDK:
   `interceptor::otel::RunIdGenerator` on the tracer provider so that span has
   the ID the other spans name as their parent.
 
+A failure now reads once. `Error`'s `Workflow`, `Task`, `Client` and
+`Worker` variants show the error they hold, without "Workflow error: " or
+"Task error: " in front of it, so a run whose task failed for good ends with
+`Workflow failed: Task 'ship' failed after 3 attempts: the carrier doesn't
+answer`, where it said `Workflow error: Workflow failed: Workflow error: Task
+'ship' failed after 3 attempts: …`. Code that matched on the old words should
+match on the variants instead.
+The same four variants now also pass `source()` through: it returns the
+held error's own source, not the held error. Code that walks `source()` to
+find a `TaskError` or `WorkflowError` should match on the variant instead.
+
+Runs already open replay safely across this change. Replay compares which
+steps a run takes (task types and step ids), never their inputs or results,
+so a workflow that puts an error's text into a later task's input or a
+recorded value replays as before: a step already in the journal keeps what it
+recorded, and only new steps see the new text. One case needs care. A
+workflow that chooses its next step by matching on that text, for example
+`if e.to_string().starts_with("Workflow error")`, takes another path, and its
+open runs are held as non-deterministic until code that replays them is
+deployed. Match on the error's variant instead.
+
+A failed task attempt is now logged as a warning (`task failed`, with the
+task, its attempt and the error), as in Go, unless a `LoggingInterceptor`
+already logs it. A cancelled task is not logged. The warning carries the
+task's error message, so keep personal data out of error messages, or turn
+the `orcher_sdk::worker::runtime` target down to `error` in your tracing
+filter. `TaskError` is now in the prelude.
+
 ## 0.21.0
 
 `WorkflowStatus` comes from sdk-core 0.29.0, and gains `Reset` (terminal),

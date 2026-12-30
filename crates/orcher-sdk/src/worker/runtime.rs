@@ -505,6 +505,7 @@ impl ExecutionRuntime {
         &self,
         assignment: TaskAssignment,
         host: &orcher_sdk_core::EncodedHost,
+        log_failure: bool,
     ) -> TaskOutcome {
         let token = assignment.token.clone();
         let run = assignment.run.clone().unwrap_or_default();
@@ -529,6 +530,8 @@ impl ExecutionRuntime {
         );
         let rate_limit_use = ctx.rate_limit_use();
         let usage = ctx.usage();
+        let cancelled = ctx.cancellation_token().clone();
+        let attempt = ctx.attempt();
         let input = assignment
             .input
             .into_iter()
@@ -541,7 +544,23 @@ impl ExecutionRuntime {
             .await
         {
             Ok(output) => task_outcome::Result::Value(data(output)),
-            Err(error) => task_outcome::Result::Failure(reported_failure(&error)),
+            Err(error) => {
+                let failure = reported_failure(&error);
+                // Said once, here, unless a logging interceptor says it: the
+                // run sees only the last attempt's failure, so without it the
+                // failures before a retry would go unseen. A cancelled task
+                // was meant to stop.
+                if log_failure && !cancelled.is_cancelled() {
+                    tracing::warn!(
+                        task = %assignment.task_type,
+                        task_id = %assignment.task_id,
+                        attempt,
+                        error = %failure.message,
+                        "task failed"
+                    );
+                }
+                task_outcome::Result::Failure(failure)
+            }
         };
         let usage = usage.lock().unwrap_or_else(|e| e.into_inner()).to_proto();
         TaskOutcome {
