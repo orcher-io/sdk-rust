@@ -635,7 +635,8 @@ fn satisfied(step: ReachedStep) -> Command {
         StepKind::Task => kernel_sequence("task", &step.id),
         StepKind::Timer => kernel_sequence("timer", &step.id),
         StepKind::Value => kernel_sequence("value", &step.id),
-        StepKind::Child | StepKind::Patch => None,
+        StepKind::Child => step.sequence,
+        StepKind::Patch => None,
     }
     .unwrap_or_default();
     let (work_type, length) = match step.called {
@@ -1030,6 +1031,7 @@ mod tests {
                     sequence: 0,
                 },
             },
+            sequence: None,
         }
     }
 
@@ -1963,6 +1965,54 @@ mod tests {
         assert_eq!(satisfied(reached(StepKind::Task, "charge_3")).seq, 0);
     }
 
+    /// A child answered from history goes back numbered as it was started,
+    /// whether the code named it or the kernel did.
+    #[tokio::test]
+    async fn a_satisfied_child_keeps_its_number() {
+        let mut activation = with_history(&[("task-0", "1")], &[]);
+        for child in ["order-7-receipt", "lineage-1-child-2"] {
+            activation.resolutions.push(Resolution {
+                step_id: child.into(),
+                replaying: true,
+                what: Some(resolution::What::Child(kernel::ChildSettled {
+                    child_workflow_id: child.into(),
+                    outcome: Some(Outcome {
+                        result: Some(outcome::Result::Value(data(b"null".to_vec()))),
+                        end: End::Completed as i32,
+                        attempts: 1,
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            });
+        }
+        let ctx = load(activation, "contract").unwrap().ctx;
+        let _: crate::Result<u32> =
+            crate::workflow::drive(&ctx, ctx.execute_task_by_name("charge", 1)).await;
+        ctx.start_child_workflow("receipt", 7)
+            .workflow_id("order-7-receipt")
+            .await
+            .unwrap();
+        ctx.start_child_workflow("ship", 7).await.unwrap();
+        let calls = calls_of(&ctx);
+        let children: Vec<(u64, String, bool)> = calls
+            .iter()
+            .filter_map(|call| match call.what.as_ref()? {
+                command::What::StartChild(child) => {
+                    Some((call.seq, child.workflow_id.clone(), call.satisfied))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            children,
+            [
+                (1, "order-7-receipt".to_string(), true),
+                (2, "lineage-1-child-2".to_string(), true),
+            ]
+        );
+    }
+
     /// The run's random values are the kernel's for its lineage, the values
     /// any SDK draws for it.
     #[tokio::test]
@@ -2187,6 +2237,7 @@ mod tests {
                 taken: true,
                 sequence: 3,
             },
+            sequence: None,
         };
         assert_eq!(
             shown(&commands(vec![end], vec![patch])),

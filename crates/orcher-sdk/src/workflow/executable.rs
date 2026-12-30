@@ -418,6 +418,7 @@ where
                     kind: crate::workflow::StepKind::Value,
                     id: step_id.clone(),
                     called: crate::workflow::Called::Value,
+                    sequence: None,
                 });
             }
             (replaying, cached_result)
