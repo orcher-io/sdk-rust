@@ -538,7 +538,7 @@
     "error": {
       "details": null,
       "error_type": "WorkflowCode",
-      "message": "Workflow error: State error: deliberate contract failure",
+      "message": "State error: deliberate contract failure",
       "retryable": true
     },
     "query_responses": [],
@@ -1257,7 +1257,7 @@
     "error": {
       "details": null,
       "error_type": "WorkflowCode",
-      "message": "Workflow error: Workflow panicked: intentional child failure",
+      "message": "Workflow panicked: intentional child failure",
       "retryable": true
     },
     "query_responses": [],
