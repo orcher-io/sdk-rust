@@ -46,12 +46,29 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  publish:
+  # Builds the crates as crates.io will have them. It runs the
+  # dependencies' code, so it cannot publish.
+  package:
     needs: release-please
     if: >-
       always() &&
       (needs.release-please.outputs.released == 'true' ||
        (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag || github.ref }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - run: cargo package -p orcher-sdk-macros -p orcher-sdk
+
+  # Uploads what `package` built, without building it again (--no-verify).
+  publish:
+    needs: [release-please, package]
+    if: always() && needs.package.result == 'success'
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
@@ -85,7 +102,7 @@ jobs:
               echo "$crate $version is already on crates.io; skipping."
               continue
             fi
-            if ! cargo publish -p "$crate" 2>&1 | tee publish.log; then
+            if ! cargo publish --no-verify -p "$crate" 2>&1 | tee publish.log; then
               grep -Eq "already (exists|uploaded)" publish.log || exit 1
               echo "$crate $version was published concurrently; continuing."
             fi
