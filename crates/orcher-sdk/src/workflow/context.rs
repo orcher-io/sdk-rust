@@ -47,6 +47,9 @@ pub(crate) struct ReachedStep {
     /// journal recorded: code that now calls other work at a recorded step
     /// is not handed that step's outcome.
     pub(crate) called: Called,
+    /// The call sequence the step was numbered with, where its id doesn't
+    /// carry it: a child started under a workflow id of the caller's own.
+    pub(crate) sequence: Option<u64>,
 }
 
 /// What a call to a step was for; see [`ReachedStep::called`].
@@ -896,6 +899,19 @@ impl WorkflowContext {
             kind,
             id: step_id.to_string(),
             called,
+            sequence: None,
+        });
+    }
+
+    /// The code reached the child started as call `sequence`.
+    pub(crate) fn reach_child(&self, workflow_id: &str, workflow_type: &str, sequence: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.progress += 1;
+        state.reached_steps.push(ReachedStep {
+            kind: StepKind::Child,
+            id: workflow_id.to_string(),
+            called: Called::Work(workflow_type.to_string()),
+            sequence: Some(sequence),
         });
     }
 
@@ -1375,11 +1391,7 @@ impl WorkflowContext {
             .workflow_id
             .clone()
             .unwrap_or_else(|| self.default_child_workflow_id(sequence));
-        self.reach_step(
-            StepKind::Child,
-            &workflow_id,
-            Called::Work(workflow_type.to_string()),
-        );
+        self.reach_child(&workflow_id, workflow_type, sequence);
 
         let run_id = format!("run_{}", uuid::Uuid::new_v4());
 
@@ -1648,6 +1660,7 @@ impl WorkflowContext {
                 kind: StepKind::Timer,
                 id: timer_id.clone(),
                 called: Called::Timer(timeout),
+                sequence: None,
             });
 
             timer_id
@@ -2657,6 +2670,7 @@ impl WorkflowContext {
             kind: StepKind::Patch,
             id: patch_id.to_string(),
             called: Called::Patch { taken, sequence },
+            sequence: None,
         });
         taken
     }
