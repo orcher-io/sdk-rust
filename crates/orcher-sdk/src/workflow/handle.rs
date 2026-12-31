@@ -164,13 +164,14 @@ impl ChildWorkflowHandle {
             Some(result_bytes) => result_bytes,
             // Not finished yet: suspend so the runtime waits for the child.
             None => loop {
+                let key = format!("child:{}", self.workflow_id);
                 self.ctx
-                    .park(
+                    .park_on(
+                        &key,
                         format!("Waiting for child workflow {}", self.workflow_id),
                         vec![self.workflow_id.clone()],
                     )
                     .await?;
-                let key = format!("child:{}", self.workflow_id);
                 self.ctx.cancellation_for(&key)?;
                 if let Some(result_bytes) = self.ctx.receive_result(&key) {
                     break result_bytes;

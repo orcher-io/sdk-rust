@@ -321,7 +321,8 @@ where
         // the result is then found in the journal above.
         let reason = format!("Task '{}' scheduled for execution", step_name);
         loop {
-            ctx.park(reason.clone(), vec![task_id.clone()]).await?;
+            ctx.park_on(&task_id, reason.clone(), vec![task_id.clone()])
+                .await?;
             ctx.cancellation_for(&task_id)?;
             if let Some(result_bytes) = ctx.receive_result(&task_id) {
                 return decode_task_result(&task_id, step_name, &result_bytes);

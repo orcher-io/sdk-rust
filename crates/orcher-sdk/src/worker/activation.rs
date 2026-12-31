@@ -2268,4 +2268,48 @@ mod tests {
         let numbers: Vec<u64> = [3, 5, 7].into_iter().map(|seq| send(seq).seq).collect();
         assert_eq!(numbers, vec![3, 5, 7]);
     }
+
+    /// A run of many parallel branches replays in time that grows with the
+    /// branches, not their square: handing a branch its outcome wakes that
+    /// branch alone. Before, 2,000 branches took seconds.
+    #[tokio::test]
+    async fn many_parallel_branches_replay_quickly() {
+        let branches = 2_000;
+        let ids: Vec<String> = (0..branches).map(|i| format!("task-{i}")).collect();
+        let settled: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "1")).collect();
+        let ctx = load(with_history(&settled, &[]), "contract").unwrap().ctx;
+        let started = std::time::Instant::now();
+        let calls: Vec<_> = (0..branches)
+            .map(|_| ctx.execute_task_by_name::<u32, u32>("charge", 1))
+            .collect();
+        let results: crate::Result<Vec<u32>> =
+            crate::workflow::drive(&ctx, futures::future::try_join_all(calls)).await;
+        assert_eq!(results.unwrap(), vec![1; branches]);
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_secs(3),
+            "{branches} branches took {took:?}"
+        );
+    }
+
+    /// Two waits on one child, in a run the worker holds, are both handed
+    /// the child's outcome when it comes.
+    #[tokio::test]
+    async fn two_waits_on_one_child_both_go_on() {
+        let ctx = load(under_the_kernel("lineage-1"), "contract").unwrap().ctx;
+        let child = ctx.start_child_workflow("ship", 7).await.unwrap();
+        let again = child.clone();
+        let key = "child:lineage-1-child-0".to_string();
+        let mut running = Box::pin(async move {
+            futures::future::try_join(child.result::<u32>(), again.result::<u32>()).await
+        });
+        let first = crate::workflow::drive(&ctx, &mut running).await;
+        assert!(first.is_err(), "{first:?}");
+
+        ctx.record_resolved_order(key.clone(), 2);
+        ctx.inject_step_result(key, b"7".to_vec());
+        ctx.continue_activation();
+        let second = crate::workflow::drive(&ctx, &mut running).await;
+        assert_eq!(second.unwrap(), (7, 7));
+    }
 }

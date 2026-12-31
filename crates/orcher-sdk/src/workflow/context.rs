@@ -234,8 +234,14 @@ pub struct WorkflowContext {
     /// Told when an inline step finishes, to hand its result over at once.
     step_finished: Arc<Mutex<Option<StepFinished>>>,
     /// Moved on by each continuation of a run the worker holds between
-    /// activations: every step parked waiting looks again for its outcome.
+    /// activations, and by each outcome handed that is not one step's: every
+    /// step parked waiting looks again for its outcome.
     woken: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Moved on by each outcome handed: the waits that are not for one step
+    /// (a condition, an event) look again. A step's wait is told by its own
+    /// waker instead (see [`ContextState::step_wakers`]), so handing out the
+    /// outcomes of a thousand parallel branches wakes each branch once.
+    woken_unkeyed: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 /// Hands the calls a context's code has made so far to the worker when an
@@ -393,6 +399,17 @@ pub(crate) struct ContextState {
     /// The places of the outcomes the run holds, in that order, whether or not
     /// the code has been handed them.
     pub(crate) held_orders: std::collections::BTreeSet<u64>,
+    /// The keys journaled at each place in the run's order (a task's id,
+    /// `timer:<id>`, `child:<id>`): whose wait to tell when the code is
+    /// handed that place.
+    pub(crate) order_keys: HashMap<u64, Vec<String>>,
+    /// A waker for each step waiting, or handed its outcome before it waited,
+    /// by its key. Every wait on the step is told: a child's handle can be
+    /// cloned and awaited in more than one branch.
+    pub(crate) step_wakers: HashMap<String, tokio::sync::watch::Sender<u64>>,
+    /// The steps handed their outcome while nothing waited on them: the
+    /// first wait on each goes on at once, as a wait told then would have.
+    pub(crate) kept_wakes: HashSet<String>,
     /// The updates the engine already answered, by their place in the run's
     /// order, as their name and their arguments. An update's handler changes
     /// the workflow's state, which a replay builds again from the start, so each
@@ -452,6 +469,36 @@ impl ContextState {
         }
         self.cancel_delivered = true;
         true
+    }
+
+    /// The waker of the step journaled under `key`; see
+    /// [`step_wakers`](Self::step_wakers).
+    fn step_waker(&mut self, key: &str) -> &tokio::sync::watch::Sender<u64> {
+        self.step_wakers
+            .entry(key.to_string())
+            .or_insert_with(|| tokio::sync::watch::channel(0).0)
+    }
+
+    /// A wait on the step journaled under `key`, told when the code is
+    /// handed its outcome; told already if it was handed while nothing
+    /// waited on it.
+    fn wait_on_step(&mut self, key: &str) -> tokio::sync::watch::Receiver<u64> {
+        let mut wait = self.step_waker(key).subscribe();
+        if self.kept_wakes.remove(key) {
+            wait.mark_changed();
+        }
+        wait
+    }
+
+    /// The code was handed the outcome journaled under `key`: every wait on
+    /// it is told, or the first one to come is, if none waits yet.
+    fn tell_step(&mut self, key: &str) {
+        let waker = self.step_waker(key);
+        if waker.receiver_count() == 0 {
+            self.kept_wakes.insert(key.to_string());
+        } else {
+            waker.send_modify(|generation| *generation += 1);
+        }
     }
 
     /// Whether the code has been handed the outcome at `order`; see
@@ -581,6 +628,7 @@ impl Clone for WorkflowContext {
             stirred: Arc::clone(&self.stirred),
             step_finished: Arc::clone(&self.step_finished),
             woken: Arc::clone(&self.woken),
+            woken_unkeyed: Arc::clone(&self.woken_unkeyed),
         }
     }
 }
@@ -640,6 +688,9 @@ impl WorkflowContext {
             cancel_requested_order: None,
             released_through: None,
             held_orders: std::collections::BTreeSet::new(),
+            order_keys: HashMap::new(),
+            step_wakers: HashMap::new(),
+            kept_wakes: HashSet::new(),
             recorded_updates: std::collections::BTreeMap::new(),
             update_to_replay: None,
             cancel_delivered: false,
@@ -660,6 +711,7 @@ impl WorkflowContext {
             stirred: Arc::new(tokio::sync::Notify::new()),
             step_finished: Arc::new(Mutex::new(None)),
             woken: Arc::new(tokio::sync::watch::channel(0).0),
+            woken_unkeyed: Arc::new(tokio::sync::watch::channel(0).0),
         };
 
         ctx.register_automatic_queries();
@@ -751,11 +803,34 @@ impl WorkflowContext {
     /// because the step is waiting; [`drive`] ends the activation once the
     /// code has nothing left to run.
     pub(crate) async fn park(&self, reason: String, pending: Vec<String>) -> Result<()> {
-        let (driven, mut woken) = {
+        self.park_until(None, reason, pending).await
+    }
+
+    /// Waits as [`park`](Self::park) does, for the step journaled under
+    /// `key`: the step is told when the code is handed its outcome, or
+    /// anything not one step's, and not when another step's is.
+    pub(crate) async fn park_on(
+        &self,
+        key: &str,
+        reason: String,
+        pending: Vec<String>,
+    ) -> Result<()> {
+        self.park_until(Some(key), reason, pending).await
+    }
+
+    async fn park_until(
+        &self,
+        key: Option<&str>,
+        reason: String,
+        pending: Vec<String>,
+    ) -> Result<()> {
+        let (driven, mut woken, mut unkeyed, mut waker) = {
             let mut state = self.state.lock().unwrap();
             state.progress += 1;
             state.waiting = Some((reason.clone(), pending.clone()));
-            (state.driven > 0, self.woken.subscribe())
+            let waker = key.map(|key| state.wait_on_step(key));
+            let unkeyed = waker.is_none().then(|| self.woken_unkeyed.subscribe());
+            (state.driven > 0, self.woken.subscribe(), unkeyed, waker)
         };
         if !driven {
             // Code run by hand, outside `drive`: nothing would end the wait,
@@ -766,8 +841,22 @@ impl WorkflowContext {
             }));
         }
         self.stirred.notify_one();
-        if woken.changed().await.is_err() {
-            std::future::pending::<()>().await;
+        let told = async {
+            let told = match (&mut waker, &mut unkeyed) {
+                (Some(told), _) | (None, Some(told)) => told.changed().await,
+                (None, None) => std::future::pending().await,
+            };
+            if told.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            changed = woken.changed() => {
+                if changed.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+            _ = told => {}
         }
         Ok(())
     }
@@ -817,8 +906,21 @@ impl WorkflowContext {
             };
             state.released_through = Some(next);
             state.update_to_replay = state.recorded_updates.remove(&next);
+            let keys = state.order_keys.get(&next).cloned().unwrap_or_default();
+            if keys.is_empty() || state.update_to_replay.is_some() {
+                // Not one step's outcome: every wait looks again.
+                drop(state);
+                self.woken.send_modify(|generation| *generation += 1);
+                return true;
+            }
+            // One step's outcome: every wait on it is told, or the first to
+            // come if none waits yet, and the waits that are not a step's look.
+            for key in keys {
+                state.tell_step(&key);
+            }
         }
-        self.woken.send_modify(|generation| *generation += 1);
+        self.woken_unkeyed
+            .send_modify(|generation| *generation += 1);
         true
     }
 
@@ -1138,7 +1240,8 @@ impl WorkflowContext {
 
         let reason = format!("Task '{}' scheduled for execution", task_id);
         loop {
-            self.park(reason.clone(), vec![task_id.clone()]).await?;
+            self.park_on(&task_id, reason.clone(), vec![task_id.clone()])
+                .await?;
             self.cancellation_for(&task_id)?;
             if let Some(result_bytes) = self.receive_result(&task_id) {
                 return crate::workflow::executable::decode_task_result(
@@ -1221,7 +1324,8 @@ impl WorkflowContext {
         let reason = format!("Waiting for timer {}", timer_id);
         let key = format!("timer:{}", timer_id);
         loop {
-            self.park(reason.clone(), vec![timer_id.clone()]).await?;
+            self.park_on(&key, reason.clone(), vec![timer_id.clone()])
+                .await?;
             let (fired, handed) = {
                 let state = self.state.lock().unwrap();
                 let fired = state
@@ -2085,7 +2189,8 @@ impl WorkflowContext {
         // replay path above.
         let reason = format!("Creating session '{}'", session_id);
         loop {
-            self.park(reason.clone(), vec![task_id.clone()]).await?;
+            self.park_on(&task_id, reason.clone(), vec![task_id.clone()])
+                .await?;
             self.cancellation_for(&task_id)?;
             if let Some(cached) = self.receive_result(&task_id) {
                 let info: SessionInfo = crate::workflow::executable::decode_task_result(
@@ -2866,8 +2971,12 @@ impl WorkflowContext {
     /// recorded for a key stands.
     pub(crate) fn record_resolved_order(&self, key: String, order: u64) {
         let mut state = self.state.lock().unwrap();
-        let order = *state.resolved_order.entry(key).or_insert(order);
+        let order = *state.resolved_order.entry(key.clone()).or_insert(order);
         state.held_orders.insert(order);
+        let keys = state.order_keys.entry(order).or_default();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
     }
 
     /// Notes that this activation holds an outcome for the code to receive, at `order`
