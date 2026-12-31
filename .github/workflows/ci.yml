@@ -93,7 +93,7 @@ jobs:
           cargo build -q -p orcher-contract --bin orcher-contract
           echo "CONTRACT_WORKER=$PWD/target/debug/orcher-contract" >> "$GITHUB_ENV"
           echo "ORCHER_CONTRACT_WIRE_REPORT=$RUNNER_TEMP/wire-reports" >> "$GITHUB_ENV"
-      - uses: orcher-io/sdk-core/.github/actions/contract@70e832fcae7e7b99424f77ea651f7562f37d7fda
+      - uses: orcher-io/sdk-core/.github/actions/contract@0c3ae722ef56b42f47c38f127ec836b74454d941
         with:
           sdk: rust
           worker-command: $CONTRACT_WORKER

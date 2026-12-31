@@ -15,12 +15,17 @@ what to use in place of anything deprecated.
 
 ## Unreleased
 
-This release builds on sdk-core 0.30.0. A crate that also depends on
+This release builds on sdk-core 0.30.1. A crate that also depends on
 `orcher-sdk-core` must move to 0.30 with it, because this SDK re-exports its
 types. sdk-core now refuses a workflow answer in which two calls share a step,
 and waits a little before handing back an activation it could not process, in
-place of handing it back at once. Workflows written with this SDK never do
-the first, so there is nothing to change in your code.
+place of handing it back at once. Workflows written with this SDK never do the
+first, so there is nothing to change in your code. With 0.30.1, a worker logs
+one start line at info and nothing per poller or activation. A worker that
+fell back to polling goes back to the stream once the stream opens again,
+trying after 30 seconds and then less often, up to every 5 minutes. A query or
+update that a stopping engine took back is sent again, and a missed actor
+heartbeat is sent again after a second.
 
 `SessionOptions::max_concurrent_tasks` and `heartbeat_interval`, with
 `with_max_concurrent_tasks()` and `with_heartbeat_interval()`, are removed.
