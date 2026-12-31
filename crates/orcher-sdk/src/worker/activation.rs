@@ -2240,4 +2240,25 @@ mod tests {
             "{branches} branches took {took:?}"
         );
     }
+
+    /// Two waits on one child, in a run the worker holds, are both handed
+    /// the child's outcome when it comes.
+    #[tokio::test]
+    async fn two_waits_on_one_child_both_go_on() {
+        let ctx = load(under_the_kernel("lineage-1"), "contract").unwrap().ctx;
+        let child = ctx.start_child_workflow("ship", 7).await.unwrap();
+        let again = child.clone();
+        let key = "child:lineage-1-child-0".to_string();
+        let mut running = Box::pin(async move {
+            futures::future::try_join(child.result::<u32>(), again.result::<u32>()).await
+        });
+        let first = crate::workflow::drive(&ctx, &mut running).await;
+        assert!(first.is_err(), "{first:?}");
+
+        ctx.record_resolved_order(key.clone(), 2);
+        ctx.inject_step_result(key, b"7".to_vec());
+        ctx.continue_activation();
+        let second = crate::workflow::drive(&ctx, &mut running).await;
+        assert_eq!(second.unwrap(), (7, 7));
+    }
 }

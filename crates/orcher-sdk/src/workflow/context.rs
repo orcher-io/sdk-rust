@@ -401,8 +401,12 @@ pub(crate) struct ContextState {
     /// handed that place.
     pub(crate) order_keys: HashMap<u64, Vec<String>>,
     /// A waker for each step waiting, or handed its outcome before it waited,
-    /// by its key.
-    pub(crate) step_wakers: HashMap<String, Arc<tokio::sync::Notify>>,
+    /// by its key. Every wait on the step is told: a child's handle can be
+    /// cloned and awaited in more than one branch.
+    pub(crate) step_wakers: HashMap<String, tokio::sync::watch::Sender<u64>>,
+    /// The steps handed their outcome while nothing waited on them: the
+    /// first wait on each goes on at once, as a wait told then would have.
+    pub(crate) kept_wakes: HashSet<String>,
     /// The updates the engine already answered, by their place in the run's
     /// order, as their name and their arguments. An update's handler changes
     /// the workflow's state, which a replay builds again from the start, so each
@@ -466,12 +470,32 @@ impl ContextState {
 
     /// The waker of the step journaled under `key`; see
     /// [`step_wakers`](Self::step_wakers).
-    pub(crate) fn step_waker(&mut self, key: &str) -> Arc<tokio::sync::Notify> {
-        Arc::clone(
-            self.step_wakers
-                .entry(key.to_string())
-                .or_insert_with(|| Arc::new(tokio::sync::Notify::new())),
-        )
+    fn step_waker(&mut self, key: &str) -> &tokio::sync::watch::Sender<u64> {
+        self.step_wakers
+            .entry(key.to_string())
+            .or_insert_with(|| tokio::sync::watch::channel(0).0)
+    }
+
+    /// A wait on the step journaled under `key`, told when the code is
+    /// handed its outcome; told already if it was handed while nothing
+    /// waited on it.
+    fn wait_on_step(&mut self, key: &str) -> tokio::sync::watch::Receiver<u64> {
+        let mut wait = self.step_waker(key).subscribe();
+        if self.kept_wakes.remove(key) {
+            wait.mark_changed();
+        }
+        wait
+    }
+
+    /// The code was handed the outcome journaled under `key`: every wait on
+    /// it is told, or the first one to come is, if none waits yet.
+    fn tell_step(&mut self, key: &str) {
+        let waker = self.step_waker(key);
+        if waker.receiver_count() == 0 {
+            self.kept_wakes.insert(key.to_string());
+        } else {
+            waker.send_modify(|generation| *generation += 1);
+        }
     }
 
     /// Whether the code has been handed the outcome at `order`; see
@@ -663,6 +687,7 @@ impl WorkflowContext {
             held_orders: std::collections::BTreeSet::new(),
             order_keys: HashMap::new(),
             step_wakers: HashMap::new(),
+            kept_wakes: HashSet::new(),
             recorded_updates: std::collections::BTreeMap::new(),
             update_to_replay: None,
             cancel_delivered: false,
@@ -796,11 +821,11 @@ impl WorkflowContext {
         reason: String,
         pending: Vec<String>,
     ) -> Result<()> {
-        let (driven, mut woken, mut unkeyed, waker) = {
+        let (driven, mut woken, mut unkeyed, mut waker) = {
             let mut state = self.state.lock().unwrap();
             state.progress += 1;
             state.waiting = Some((reason.clone(), pending.clone()));
-            let waker = key.map(|key| state.step_waker(key));
+            let waker = key.map(|key| state.wait_on_step(key));
             let unkeyed = waker.is_none().then(|| self.woken_unkeyed.subscribe());
             (state.driven > 0, self.woken.subscribe(), unkeyed, waker)
         };
@@ -814,14 +839,12 @@ impl WorkflowContext {
         }
         self.stirred.notify_one();
         let told = async {
-            match (&waker, &mut unkeyed) {
-                (Some(waker), _) => waker.notified().await,
-                (None, Some(unkeyed)) => {
-                    if unkeyed.changed().await.is_err() {
-                        std::future::pending::<()>().await;
-                    }
-                }
-                (None, None) => std::future::pending::<()>().await,
+            let told = match (&mut waker, &mut unkeyed) {
+                (Some(told), _) | (None, Some(told)) => told.changed().await,
+                (None, None) => std::future::pending().await,
+            };
+            if told.is_err() {
+                std::future::pending::<()>().await;
             }
         };
         tokio::select! {
@@ -887,10 +910,10 @@ impl WorkflowContext {
                 self.woken.send_modify(|generation| *generation += 1);
                 return true;
             }
-            // One step's outcome: its wait is told, kept for it if it has
-            // not begun to wait, and the waits that are not a step's look.
+            // One step's outcome: every wait on it is told, or the first to
+            // come if none waits yet, and the waits that are not a step's look.
             for key in keys {
-                state.step_waker(&key).notify_one();
+                state.tell_step(&key);
             }
         }
         self.woken_unkeyed
