@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.22.0](https://github.com/orcher-io/sdk-rust/compare/v0.21.1...v0.22.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** move to sdk-core 0.30.0 ([#195](https://github.com/orcher-io/sdk-rust/issues/195))
+* **interceptors:** count, time and trace each workflow run once, as in Go ([#193](https://github.com/orcher-io/sdk-rust/issues/193))
+
+### Features
+
+* **interceptors:** count, time and trace each workflow run once, as in Go ([#193](https://github.com/orcher-io/sdk-rust/issues/193)) ([b2dd4d9](https://github.com/orcher-io/sdk-rust/commit/b2dd4d9abe5f426f7d12892ebedf31331d3d0928))
+
+
+### Bug Fixes
+
+* **deps:** move to sdk-core 0.30.0 ([#195](https://github.com/orcher-io/sdk-rust/issues/195)) ([828b435](https://github.com/orcher-io/sdk-rust/commit/828b435ee717b320daaab1385c0919ba2f9403f1))
+* **deps:** move to sdk-core 0.30.1 ([#200](https://github.com/orcher-io/sdk-rust/issues/200)) ([4c762d0](https://github.com/orcher-io/sdk-rust/commit/4c762d0110caff939c3c2238bc78e7e9d5c89cc2))
+* **worker:** number a child answered from history as it was started ([#198](https://github.com/orcher-io/sdk-rust/issues/198)) ([73bfa4e](https://github.com/orcher-io/sdk-rust/commit/73bfa4e40a82c88662bcb88a7898c72062643bf7))
+* **worker:** say a task's failure once, and log each failed attempt ([#196](https://github.com/orcher-io/sdk-rust/issues/196)) ([4721782](https://github.com/orcher-io/sdk-rust/commit/472178212c703582cc2524effd859b618b6cb1fd))
+
+
+### Performance
+
+* **worker:** wake only the branch whose outcome is handed ([#199](https://github.com/orcher-io/sdk-rust/issues/199)) ([8cd365f](https://github.com/orcher-io/sdk-rust/commit/8cd365fbe91e80b06f998ac9644f498634e8e902))
+
 ## [0.21.1](https://github.com/orcher-io/sdk-rust/compare/v0.21.0...v0.21.1) (2026-12-28)
 
 
