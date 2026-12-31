@@ -19,8 +19,10 @@ A client or worker given no server URL, namespace or API key now reads
 `ORCHER_SERVER_URL`, `ORCHER_NAMESPACE` and `ORCHER_API_KEY`, before falling
 back to `http://localhost:50051`, `"default"` and no key. A value set in code
 always wins, and an empty one counts as not set, so `.server_url("")` no
-longer fails to build: it means the variable or the default. If your
-deployment sets these variables for something else, set the values in code.
+longer fails to build: it means the variable or the default. No SDK has a
+way in code to send no key while `ORCHER_API_KEY` is set, so a process that
+must send none leaves the variable unset. If your deployment sets these
+variables for something else, set the values in code.
 
 A worker whose code does not set `max_live_runs` now refuses to build when
 `ORCHER_MAX_LIVE_RUNS` is not a whole number of at least 0, naming the
