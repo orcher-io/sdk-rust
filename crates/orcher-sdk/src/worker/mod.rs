@@ -290,10 +290,10 @@ pub struct WorkerConfig {
     /// signal is back under 80% of its limit.
     pub pressure_limits: PressureLimits,
 
-    /// How the worker receives its work (default: [`Transport::Poll`]):
-    /// long-polling the engine, or one stream per worker process on which the
-    /// engine pushes work, which falls back to polling when the engine does
-    /// not serve it.
+    /// How the worker receives its work (default: [`Transport::Stream`]):
+    /// one stream per worker process on which the engine pushes work, which
+    /// falls back to polling while the engine does not serve it and goes back
+    /// to the stream once it does, or long-polling the engine.
     pub transport: Transport,
 }
 
@@ -329,7 +329,7 @@ impl Default for WorkerConfig {
             shutdown_grace_time: Duration::from_secs(30),
             max_live_runs: live_runs::max_live_runs_from_env(),
             pressure_limits: PressureLimits::new(),
-            transport: Transport::default(),
+            transport: Transport::Stream,
             tls: None,
         }
     }

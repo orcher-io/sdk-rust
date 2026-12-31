@@ -301,21 +301,22 @@ impl WorkerBuilder {
 
     /// Sets how the worker receives its work.
     ///
-    /// [`Transport::Poll`](super::Transport::Poll), the default, long-polls
-    /// the engine for workflow activations, tasks and actor operations.
-    /// [`Transport::Stream`](super::Transport::Stream) opens one stream per
-    /// worker process on which the engine pushes work, no more than the
-    /// worker has room for, and on which the worker reports results and
-    /// heartbeats; a cancelled task hears of it at once. The worker polls
-    /// instead when the engine does not serve streams, and polling stays
-    /// supported either way.
+    /// [`Transport::Stream`](super::Transport::Stream), the default, opens one
+    /// stream per worker process on which the engine pushes work, no more
+    /// than the worker has room for, and on which the worker reports results
+    /// and heartbeats; a cancelled task hears of it at once. The worker polls
+    /// instead when the engine does not serve streams, and goes back to the
+    /// stream once it opens again. [`Transport::Poll`](super::Transport::Poll)
+    /// long-polls the engine for workflow activations, tasks and actor
+    /// operations, for networks that cut long-lived connections; polling
+    /// stays supported.
     ///
     /// # Example
     ///
     /// ```rust
     /// use orcher_sdk::worker::{Transport, WorkerBuilder};
     ///
-    /// let builder = WorkerBuilder::new().transport(Transport::Stream);
+    /// let builder = WorkerBuilder::new().transport(Transport::Poll);
     /// ```
     pub fn transport(mut self, transport: super::Transport) -> Self {
         self.config.transport = transport;
@@ -688,6 +689,21 @@ mod tests {
         assert_eq!(
             WorkerBuilder::new().config.shutdown_grace_time,
             Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn a_worker_receives_its_work_on_the_stream_unless_told_to_poll() {
+        assert_eq!(
+            WorkerBuilder::new().config.transport,
+            super::super::Transport::Stream
+        );
+        assert_eq!(
+            WorkerBuilder::new()
+                .transport(super::super::Transport::Poll)
+                .config
+                .transport,
+            super::super::Transport::Poll
         );
     }
 

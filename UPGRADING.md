@@ -27,6 +27,13 @@ trying after 30 seconds and then less often, up to every 5 minutes. A query or
 update that a stopping engine took back is sent again, and a missed actor
 heartbeat is sent again after a second.
 
+A worker now receives its work on the stream by default, in place of
+polling: one connection per worker process on which the engine pushes work, no
+more than the worker has room for. An engine that does not serve the stream
+answers that it can't, and the worker polls as before and asks again every
+5 minutes. To keep polling, set `.transport(Transport::Poll)` on the
+`WorkerBuilder`; polling stays supported.
+
 `SessionOptions::max_concurrent_tasks` and `heartbeat_interval`, with
 `with_max_concurrent_tasks()` and `with_heartbeat_interval()`, are removed.
 Nothing ever read them: a worker's sessions share one session queue, so a
