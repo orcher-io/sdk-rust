@@ -42,9 +42,17 @@ pub(crate) fn namespace(given: &str) -> String {
     given_or(given, variable(NAMESPACE_ENV), DEFAULT_NAMESPACE)
 }
 
-/// `given` unless it is blank, else [`API_KEY_ENV`], else no key.
-pub(crate) fn api_key(given: Option<&str>) -> Option<String> {
-    key_or(given, variable(API_KEY_ENV))
+/// `given` unless it is blank, else [`API_KEY_ENV`], else no key. With
+/// `no_api_key` there is no key, whatever the variable holds; a key given
+/// with it is an error.
+pub(crate) fn api_key(given: Option<&str>, no_api_key: bool) -> Result<Option<String>, String> {
+    if no_api_key {
+        return match trimmed(given.map(str::to_string)) {
+            Some(_) => Err("give api_key or no_api_key, not both".to_string()),
+            None => Ok(None),
+        };
+    }
+    Ok(key_or(given, variable(API_KEY_ENV)))
 }
 
 fn given_or(given: &str, from_environment: Option<String>, default: &str) -> String {

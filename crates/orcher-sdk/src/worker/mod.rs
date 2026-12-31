@@ -227,6 +227,11 @@ pub struct WorkerConfig {
     /// counts as not set.
     pub api_key: Option<String>,
 
+    /// Send no API key on any call the worker makes, also when
+    /// `ORCHER_API_KEY` is set (default: false). Set it with
+    /// [`WorkerBuilder::no_api_key`](crate::worker::WorkerBuilder::no_api_key).
+    pub no_api_key: bool,
+
     /// Codec chain applied to every payload the worker sends to the engine
     /// and removed from every payload it receives (optional).
     ///
@@ -323,7 +328,8 @@ impl Default for WorkerConfig {
             poll_interval: Duration::from_millis(100),
             heartbeat_interval: Duration::from_secs(10),
             organization_id: None,
-            api_key: crate::environment::api_key(None),
+            api_key: None, // ORCHER_API_KEY, read when the worker is built
+            no_api_key: false,
             codec_chain: None,
             reject_unencrypted: false,
             encryption: None,
@@ -555,7 +561,7 @@ impl Worker {
             // record is run (`ClosureExecution`), so a worker with a release
             // takes part in checks of it.
             .with_verify_activations();
-        if let Some(api_key) = &c.api_key {
+        if let Some(api_key) = c.api_key.as_ref().filter(|_| !c.no_api_key) {
             config = config.with_api_key(api_key);
         }
         if let Some(organization_id) = &c.organization_id {

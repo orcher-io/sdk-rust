@@ -351,7 +351,21 @@ impl WorkerBuilder {
     /// Without one, or with an empty one, the worker uses the
     /// `ORCHER_API_KEY` environment variable.
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.config.api_key = Some(key.into());
+        let key = key.into();
+        if !key.trim().is_empty() {
+            self.config.no_api_key = false;
+        }
+        self.config.api_key = Some(key);
+        self
+    }
+
+    /// Sends no API key on any call the worker makes, also when
+    /// `ORCHER_API_KEY` is set: for a worker of a second engine that must not
+    /// get the first one's key. A later [`api_key`](Self::api_key) with a key
+    /// replaces it; an empty one does not bring the variable back.
+    pub fn no_api_key(mut self) -> Self {
+        self.config.api_key = None;
+        self.config.no_api_key = true;
         self
     }
 
@@ -550,7 +564,15 @@ impl WorkerBuilder {
         // An empty value in code counts as not given.
         self.config.server_url = crate::environment::server_url(&self.config.server_url);
         self.config.namespace = crate::environment::namespace(&self.config.namespace);
-        self.config.api_key = crate::environment::api_key(self.config.api_key.as_deref());
+        let api_key = if self.config.no_api_key {
+            None
+        } else {
+            self.config.api_key.as_deref()
+        };
+        self.config.api_key = crate::environment::api_key(api_key, self.config.no_api_key)
+            .map_err(|reason| {
+                Error::Worker(crate::error::WorkerError::InvalidConfiguration(reason))
+            })?;
         if !self.max_live_runs_set {
             self.config.max_live_runs =
                 super::live_runs::max_live_runs_checked().map_err(|reason| {

@@ -19,10 +19,19 @@ A client or worker given no server URL, namespace or API key now reads
 `ORCHER_SERVER_URL`, `ORCHER_NAMESPACE` and `ORCHER_API_KEY`, before falling
 back to `http://localhost:50051`, `"default"` and no key. A value set in code
 always wins, and an empty one counts as not set, so `.server_url("")` no
-longer fails to build: it means the variable or the default. No SDK has a
-way in code to send no key while `ORCHER_API_KEY` is set, so a process that
-must send none leaves the variable unset. If your deployment sets these
-variables for something else, set the values in code.
+longer fails to build: it means the variable or the default. To send no key
+while `ORCHER_API_KEY` is set, for example to a second engine, call
+`.no_api_key()` on the worker builder or the `ClientConfig`, or set
+`ClientConfig::no_api_key`; a `ClientConfig` with both a key and
+`no_api_key` fails to connect. On the builder the last call wins, and an
+empty key after `.no_api_key()` does not bring the variable back. If your
+deployment sets these variables for something else, set the values in code.
+
+A key is never sent in plaintext to another machine. So a worker or client
+on an `http://` address of another machine, such as `http://engine:50051`,
+that ran without a key before now refuses to connect when `ORCHER_API_KEY` is
+set. Use `https://`, call `.no_api_key()`, or set
+`ORCHER_ALLOW_PLAINTEXT_CREDENTIALS=true` on a network you trust.
 
 A worker whose code does not set `max_live_runs` now refuses to build when
 `ORCHER_MAX_LIVE_RUNS` is not a whole number of at least 0, naming the
