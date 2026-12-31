@@ -26,7 +26,7 @@ A worker whose code does not set `max_live_runs` now refuses to build when
 `ORCHER_MAX_LIVE_RUNS` is not a whole number of at least 0, naming the
 variable. Before, such a value meant 0 without a word.
 
-## 0.22.0
+## 0.21.1 and 0.22.0
 
 This release builds on sdk-core 0.30.1. A crate that also depends on
 `orcher-sdk-core` must move to 0.30 with it, because this SDK re-exports its
