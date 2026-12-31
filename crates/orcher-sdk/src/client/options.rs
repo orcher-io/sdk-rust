@@ -8,9 +8,14 @@ use std::time::Duration;
 #[non_exhaustive]
 pub struct ClientConfig {
     /// Server URL, for example `http://localhost:50051`.
+    ///
+    /// Defaults to the `ORCHER_SERVER_URL` environment variable, else
+    /// `http://localhost:50051`. An empty value counts as not set.
     pub server_url: String,
 
-    /// Namespace used when a call does not name one.
+    /// Namespace used when a call does not name one. Defaults to the
+    /// `ORCHER_NAMESPACE` environment variable, else `"default"`. An empty
+    /// value counts as not set.
     pub namespace: String,
 
     /// Timeout applied to each request.
@@ -52,7 +57,8 @@ pub struct ClientConfig {
     /// [`ClientConfig::compression`].
     pub compression: Option<crate::Compression>,
 
-    /// API key that authenticates with the server (default: None).
+    /// API key that authenticates with the server. Defaults to the
+    /// `ORCHER_API_KEY` environment variable; an empty key counts as not set.
     ///
     /// When set, every gRPC request carries an `authorization: Bearer <key>` header.
     /// Obtain a key by registering a service with the orchestrator.
@@ -140,8 +146,8 @@ pub struct ClientTlsConfig {
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
-            server_url: "http://localhost:50051".to_string(),
-            namespace: "default".to_string(),
+            server_url: crate::environment::server_url(""),
+            namespace: crate::environment::namespace(""),
             timeout: Duration::from_secs(30),
             identity: format!("orcher-client-{}", uuid::Uuid::new_v4()),
             use_payload_format: true,
@@ -150,7 +156,7 @@ impl Default for ClientConfig {
             reject_unencrypted: false,
             encryption: None,
             compression: None,
-            api_key: None,         // unauthenticated
+            api_key: crate::environment::api_key(None),
             organization_id: None, // scoped by the key, if at all
             tls: None,             // plain TCP
         }

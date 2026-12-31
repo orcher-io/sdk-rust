@@ -158,7 +158,11 @@ impl Client {
     /// settings are rejected.
     ///
     /// [`ClientError::ConnectionFailed`]: crate::error::ClientError::ConnectionFailed
-    pub async fn with_config(config: ClientConfig) -> Result<Self> {
+    pub async fn with_config(mut config: ClientConfig) -> Result<Self> {
+        // An empty value in code counts as not given.
+        config.server_url = crate::environment::server_url(&config.server_url);
+        config.namespace = crate::environment::namespace(&config.namespace);
+        config.api_key = crate::environment::api_key(config.api_key.as_deref());
         tracing::info!(
             server_url = %config.server_url,
             namespace = %config.namespace,

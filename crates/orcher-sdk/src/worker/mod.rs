@@ -173,9 +173,13 @@ pub struct Worker {
 #[non_exhaustive]
 pub struct WorkerConfig {
     /// Server URL, for example `http://localhost:50051`.
+    ///
+    /// Defaults to the `ORCHER_SERVER_URL` environment variable, else
+    /// `http://localhost:50051`. An empty value counts as not set.
     pub server_url: String,
 
-    /// Namespace (default: `"default"`).
+    /// Namespace. Defaults to the `ORCHER_NAMESPACE` environment variable,
+    /// else `"default"`. An empty value counts as not set.
     pub namespace: String,
 
     /// Task queue to poll.
@@ -219,6 +223,8 @@ pub struct WorkerConfig {
     ///
     /// When set, every gRPC request carries an `authorization: Bearer <key>` header.
     /// Obtain a key by registering a service with the orchestrator.
+    /// Defaults to the `ORCHER_API_KEY` environment variable; an empty key
+    /// counts as not set.
     pub api_key: Option<String>,
 
     /// Codec chain applied to every payload the worker sends to the engine
@@ -270,7 +276,9 @@ pub struct WorkerConfig {
 
     /// How many runs' workflow code the worker keeps suspended between
     /// activations ("live runs"; default: the `ORCHER_MAX_LIVE_RUNS`
-    /// environment variable, else 0, none).
+    /// environment variable, else 0, none). Unless the code sets the number,
+    /// the worker builder refuses a variable that is not a whole number of at
+    /// least 0.
     ///
     /// A run held goes on from where its code waited when its next outcome
     /// comes, instead of running its code again from the start over its whole
@@ -302,8 +310,8 @@ impl Default for WorkerConfig {
     fn default() -> Self {
         let identity = format!("orcher-rust-{}", uuid::Uuid::new_v4());
         Self {
-            server_url: "http://localhost:50051".to_string(),
-            namespace: "default".to_string(),
+            server_url: crate::environment::server_url(""),
+            namespace: crate::environment::namespace(""),
             task_queue: "default".to_string(),
             identity,
             max_concurrent_workflows: 100,
@@ -315,7 +323,7 @@ impl Default for WorkerConfig {
             poll_interval: Duration::from_millis(100),
             heartbeat_interval: Duration::from_secs(10),
             organization_id: None,
-            api_key: None,
+            api_key: crate::environment::api_key(None),
             codec_chain: None,
             reject_unencrypted: false,
             encryption: None,

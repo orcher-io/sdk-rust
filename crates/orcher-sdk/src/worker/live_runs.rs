@@ -29,12 +29,25 @@ use crate::workflow::WorkflowContext;
 pub const MAX_LIVE_RUNS_ENV: &str = "ORCHER_MAX_LIVE_RUNS";
 
 /// The number of live runs [`MAX_LIVE_RUNS_ENV`] sets, or 0 (none) when it
-/// is unset or not a number.
+/// is unset or not a number. The worker builder checks it with
+/// [`max_live_runs_checked`] unless the code sets the number.
 pub(crate) fn max_live_runs_from_env() -> usize {
-    std::env::var(MAX_LIVE_RUNS_ENV)
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(0)
+    max_live_runs_checked().unwrap_or(0)
+}
+
+/// The number of live runs [`MAX_LIVE_RUNS_ENV`] sets, 0 when it is unset or
+/// blank, or why it is not a whole number of at least 0.
+pub(crate) fn max_live_runs_checked() -> Result<usize, String> {
+    parse_max_live_runs(crate::environment::variable(MAX_LIVE_RUNS_ENV))
+}
+
+fn parse_max_live_runs(value: Option<String>) -> Result<usize, String> {
+    match value {
+        None => Ok(0),
+        Some(value) => value.parse().map_err(|_| {
+            format!("{MAX_LIVE_RUNS_ENV} must be a whole number of at least 0, not {value:?}")
+        }),
+    }
 }
 
 /// A workflow's code, started and left where it waits.
@@ -110,5 +123,20 @@ impl LiveRuns {
     pub(crate) fn clear(&self) {
         let runs = std::mem::take(&mut *self.runs.lock().unwrap());
         drop(runs);
+    }
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::parse_max_live_runs;
+
+    #[test]
+    fn max_live_runs_from_the_environment_is_a_whole_number_or_an_error() {
+        assert_eq!(parse_max_live_runs(None), Ok(0));
+        assert_eq!(parse_max_live_runs(Some("500".into())), Ok(500));
+        for bad in ["-1", "1.5", "lots"] {
+            let reason = parse_max_live_runs(Some(bad.into())).unwrap_err();
+            assert!(reason.contains("ORCHER_MAX_LIVE_RUNS"), "{reason}");
+        }
     }
 }

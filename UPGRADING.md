@@ -15,6 +15,19 @@ what to use in place of anything deprecated.
 
 ## Unreleased
 
+A client or worker given no server URL, namespace or API key now reads
+`ORCHER_SERVER_URL`, `ORCHER_NAMESPACE` and `ORCHER_API_KEY`, before falling
+back to `http://localhost:50051`, `"default"` and no key. A value set in code
+always wins, and an empty one counts as not set, so `.server_url("")` no
+longer fails to build: it means the variable or the default. If your
+deployment sets these variables for something else, set the values in code.
+
+A worker whose code does not set `max_live_runs` now refuses to build when
+`ORCHER_MAX_LIVE_RUNS` is not a whole number of at least 0, naming the
+variable. Before, such a value meant 0 without a word.
+
+## 0.22.0
+
 This release builds on sdk-core 0.30.1. A crate that also depends on
 `orcher-sdk-core` must move to 0.30 with it, because this SDK re-exports its
 types. sdk-core now refuses a workflow answer in which two calls share a step,
