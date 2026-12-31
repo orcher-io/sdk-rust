@@ -149,10 +149,20 @@ pub struct SagaStepBuilder<'a, I> {
 
     action_task: &'static str,
 
-    /// Also used as the compensation input if the action succeeds.
+    /// Also used as the compensation input if the action succeeds, unless
+    /// the compensation was given its own.
     action_input: I,
 
-    compensation_task: Option<&'static str>,
+    compensation: Option<StepCompensation>,
+}
+
+/// What undoes a step, as set on its builder.
+enum StepCompensation {
+    /// The task, given the action's input.
+    ActionInput(&'static str),
+    /// The task and its own input, encoded when it was set, or why it could
+    /// not be.
+    OwnInput(&'static str, Result<Vec<u8>>),
 }
 
 impl Saga {
@@ -209,7 +219,7 @@ impl Saga {
             ctx,
             action_task: action_task.into_task_name(),
             action_input,
-            compensation_task: None,
+            compensation: None,
         }
     }
 
@@ -256,11 +266,12 @@ impl Saga {
         C: Serialize,
     {
         let compensation_task = compensation_task.into_task_name();
-        let compensation_bytes = serde_json::to_vec(&compensation_input).map_err(|e| {
-            Error::Serialization(format!(
-                "input for compensation '{compensation_task}' could not be serialized: {e}"
-            ))
-        })?;
+        let compensation_bytes = encode_compensation_input(compensation_task, &compensation_input)?;
+        self.push_compensation(compensation_task, compensation_bytes);
+        Ok(())
+    }
+
+    fn push_compensation(&mut self, compensation_task: &'static str, compensation_bytes: Vec<u8>) {
         self.steps_executed += 1;
 
         self.compensations.push_back(CompensationEntry {
@@ -274,7 +285,6 @@ impl Saga {
             compensation = %compensation_task,
             "Registered saga compensation"
         );
-        Ok(())
     }
 
     /// Runs the compensations of all completed steps, in reverse order.
@@ -423,7 +433,8 @@ where
     /// Sets the task that undoes this step.
     ///
     /// The task can be a string literal or a task reference. It receives the
-    /// same input as the action.
+    /// same input as the action. To give it an input of its own, use
+    /// [`SagaStepBuilder::with_compensation_input`].
     ///
     /// # Example
     ///
@@ -461,7 +472,47 @@ where
     where
         T: IntoTaskName,
     {
-        self.compensation_task = Some(compensation_task.into_task_name());
+        self.compensation = Some(StepCompensation::ActionInput(
+            compensation_task.into_task_name(),
+        ));
+        self
+    }
+
+    /// Sets the task that undoes this step, and the input it is given.
+    ///
+    /// Use this when undoing needs something other than the action's input,
+    /// such as a reservation code the workflow already holds. A compensation
+    /// that needs the action's result is added with [`Saga::add_compensation`]
+    /// once the step has returned it.
+    ///
+    /// The input is encoded here. If it cannot be, [`SagaStepBuilder::execute`]
+    /// returns [`Error::Serialization`] before the action runs, so nothing is
+    /// done that could not be undone.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// # use orcher_sdk::workflow::Saga;
+    /// # async fn example(ctx: &WorkflowContext, saga: &mut Saga) -> Result<()> {
+    /// let hold: String = saga
+    ///     .add_step(ctx, "hold_room", "trip-1".to_string())
+    ///     .with_compensation_input("release_room", "hold-code-7".to_string())
+    ///     .execute()
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_compensation_input<T, C>(mut self, compensation_task: T, input: C) -> Self
+    where
+        T: IntoTaskName,
+        C: Serialize,
+    {
+        let task = compensation_task.into_task_name();
+        self.compensation = Some(StepCompensation::OwnInput(
+            task,
+            encode_compensation_input(task, &input),
+        ));
         self
     }
 
@@ -484,7 +535,15 @@ where
     where
         O: DeserializeOwned + Send + Sync + 'static,
     {
-        // The original input is kept as the compensation input.
+        // A compensation input that could not be encoded is reported before
+        // the action runs: the step could not be undone.
+        let compensation = match self.compensation {
+            Some(StepCompensation::OwnInput(task, encoded)) => Some((task, Some(encoded?))),
+            Some(StepCompensation::ActionInput(task)) => Some((task, None)),
+            None => None,
+        };
+        // The original input is kept as the compensation input, unless the
+        // compensation has its own.
         let action_input_owned = self.action_input.clone();
 
         let action_result: Result<O> = self
@@ -494,9 +553,10 @@ where
 
         match action_result {
             Ok(result) => {
-                if let Some(compensation_task) = self.compensation_task {
-                    self.saga
-                        .add_compensation(compensation_task, self.action_input)?;
+                match compensation {
+                    Some((task, Some(own_input))) => self.saga.push_compensation(task, own_input),
+                    Some((task, None)) => self.saga.add_compensation(task, self.action_input)?,
+                    None => {}
                 }
 
                 tracing::info!(
@@ -560,6 +620,15 @@ where
             .execute_task(self.action_task, action_input_owned)
             .await
     }
+}
+
+/// Encodes a compensation's input, naming the task if it cannot be.
+fn encode_compensation_input<C: Serialize>(task: &'static str, input: &C) -> Result<Vec<u8>> {
+    serde_json::to_vec(input).map_err(|e| {
+        Error::Serialization(format!(
+            "input for compensation '{task}' could not be serialized: {e}"
+        ))
+    })
 }
 
 #[cfg(test)]

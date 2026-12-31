@@ -615,6 +615,94 @@ async fn a_healthy_saga_completes_without_compensating() {
     );
 }
 
+/// A step's compensation given its own input runs with that input, not the
+/// action's.
+#[tokio::test]
+async fn a_saga_step_compensates_with_its_own_input() {
+    let handler: WorkflowHandlerFn = Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let mut saga = crate::workflow::Saga::new();
+            let held: String = saga
+                .add_step(&ctx, "hold_room", "trip-1".to_string())
+                .with_compensation_input("release_room", "hold-code-7".to_string())
+                .execute()
+                .await?;
+            let charged: String = saga
+                .add_step(&ctx, "charge_card", "trip-1".to_string())
+                .with_compensation("refund_card")
+                .execute()
+                .await?;
+            // As when a later step fails.
+            saga.compensate(&ctx).await?;
+            output_of(vec![held, charged])
+        })
+    });
+    let runtime = runtime_with(handler).await;
+    let mut engine = FakeEngine::new();
+
+    let mut inputs = Vec::new();
+    for _ in 0..16 {
+        let result = activate(&runtime, &engine).await;
+        for command in &result.commands {
+            if let Command::ScheduleTask(c) = command {
+                inputs.push((
+                    c.task_type.clone(),
+                    serde_json::from_slice::<String>(&c.input[0].data).unwrap(),
+                ));
+            }
+        }
+        engine.apply(&result.commands);
+        if completion(&result).is_some() {
+            break;
+        }
+    }
+
+    assert_eq!(
+        inputs,
+        [
+            ("hold_room".to_string(), "trip-1".to_string()),
+            ("charge_card".to_string(), "trip-1".to_string()),
+            ("refund_card".to_string(), "trip-1".to_string()),
+            ("release_room".to_string(), "hold-code-7".to_string()),
+        ]
+    );
+}
+
+/// A compensation input that cannot be encoded stops the step before its
+/// action runs, since the step could not be undone.
+#[tokio::test]
+async fn a_saga_step_whose_compensation_input_cannot_be_encoded_does_not_run() {
+    struct Unencodable;
+    impl serde::Serialize for Unencodable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> std::result::Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("deliberately unencodable"))
+        }
+    }
+    let handler: WorkflowHandlerFn = Arc::new(|ctx: WorkflowContext, _input| {
+        Box::pin(async move {
+            let mut saga = crate::workflow::Saga::new();
+            let refused = saga
+                .add_step(&ctx, "hold_room", "trip-1".to_string())
+                .with_compensation_input("release_room", Unencodable)
+                .execute::<String>()
+                .await;
+            match refused {
+                Err(crate::Error::Serialization(message)) => output_of(message),
+                other => panic!("expected a serialization error, got {other:?}"),
+            }
+        })
+    });
+    let runtime = runtime_with(handler).await;
+    let mut engine = FakeEngine::new();
+
+    let (issued, output) = run_to_completion(&runtime, &mut engine).await;
+
+    assert_eq!(issued, Vec::<Issued>::new(), "the action ran anyway");
+    let message = output.as_str().unwrap();
+    assert!(message.contains("release_room"), "{message}");
+    assert!(message.contains("deliberately unencodable"), "{message}");
+}
+
 #[tokio::test]
 async fn workflow_time_comes_from_the_journal_and_is_the_same_on_every_replay() {
     let readings: Arc<Mutex<Vec<(&'static str, i64)>>> = Arc::default();
