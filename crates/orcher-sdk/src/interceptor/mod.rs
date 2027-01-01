@@ -24,6 +24,8 @@
 mod chain;
 mod logging;
 mod metrics;
+#[cfg(feature = "opentelemetry")]
+mod otel_metrics;
 mod tracing_interceptor;
 
 pub use chain::InterceptorChain;

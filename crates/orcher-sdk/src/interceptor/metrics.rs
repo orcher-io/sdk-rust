@@ -38,7 +38,11 @@ pub mod names {
 /// export them under are in [`metric_names`](crate::interceptor::metric_names).
 ///
 /// The counters live in process memory and are read with
-/// [`MetricsInterceptor::snapshot()`].
+/// [`MetricsInterceptor::snapshot()`]: add it to a worker with
+/// [`WorkerBuilder::shared_interceptor`](crate::worker::WorkerBuilder::shared_interceptor)
+/// to keep a handle. To export the same metrics through OpenTelemetry, with
+/// histograms, use `interceptor::otel::MetricsInterceptor` (feature
+/// `opentelemetry`).
 ///
 /// ## Example
 ///
@@ -47,7 +51,7 @@ pub mod names {
 /// # use std::sync::Arc;
 /// let metrics = Arc::new(MetricsInterceptor::new());
 /// let mut chain = InterceptorChain::new();
-/// chain.add_shared(metrics.clone());
+/// chain.add_kept(metrics.clone());
 ///
 /// // Later, read the counters.
 /// let snap = metrics.snapshot();
