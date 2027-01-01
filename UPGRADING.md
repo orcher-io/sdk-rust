@@ -15,6 +15,19 @@ what to use in place of anything deprecated.
 
 ## Unreleased
 
+With engine 0.9.0 and later, a workflow id starts only once. This
+comes with the engine, not with this SDK: a start that sets no
+`id_reuse_policy` and uses an id an earlier run carried is refused with
+`ClientError::WorkflowAlreadyExists`, naming the earlier run, however that run
+ended. Before, a closed id started again and ran the whole workflow a second
+time. To go on with the earlier run, take a handle on the id. To run an id
+again, say so on the start:
+`.with_id_reuse_policy(WorkflowIdReusePolicy::AllowDuplicate)`, or
+`AllowDuplicateFailedOnly` to start again only if the earlier run did not
+complete, or `TerminateIfRunning` to end an open run and start. Older engines
+know all these policies, so you can set them before you upgrade the engine.
+Starts without a workflow id, schedules and child workflows are not affected.
+
 The workflow clock now works in the language's own types, as Go, Python and
 TypeScript do. `ctx.time().now()` and `ctx.time().started_at()` return a
 `std::time::SystemTime`, to the millisecond, instead of whole seconds as an
