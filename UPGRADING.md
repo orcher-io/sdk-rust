@@ -15,6 +15,14 @@ what to use in place of anything deprecated.
 
 ## Unreleased
 
+The workflow clock now works in the language's own types, as Go, Python and
+TypeScript do. `ctx.time().now()` and `ctx.time().started_at()` return a
+`std::time::SystemTime`, to the millisecond, instead of whole seconds as an
+`i64`, and `WorkflowTime::new` takes a `SystemTime`. `elapsed_secs()` and
+`elapsed_millis()` are removed: use `elapsed()`, a `Duration`, with
+`.as_secs()` or `.as_millis()`. The test `MockClock::elapsed_ms()` is removed
+too: use `elapsed()`.
+
 A client or worker given no server URL, namespace or API key now reads
 `ORCHER_SERVER_URL`, `ORCHER_NAMESPACE` and `ORCHER_API_KEY`, before falling
 back to `http://localhost:50051`, `"default"` and no key. A value set in code

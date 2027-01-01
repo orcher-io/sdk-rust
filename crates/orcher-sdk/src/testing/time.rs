@@ -68,11 +68,6 @@ impl MockClock {
         Duration::from_millis(self.inner.elapsed_ms.load(Ordering::SeqCst))
     }
 
-    /// Time elapsed since zero, in milliseconds.
-    pub fn elapsed_ms(&self) -> u64 {
-        self.inner.elapsed_ms.load(Ordering::SeqCst)
-    }
-
     /// Advance time by `duration`, truncated to whole milliseconds.
     ///
     /// Fires every timer whose deadline has been reached.
@@ -116,7 +111,7 @@ impl MockClock {
     /// The returned `Notify` is notified once, when the timer fires. It stores the
     /// permit, so a waiter that starts after the timer fired still wakes.
     pub fn register_timer(&self, delay: Duration) -> Arc<Notify> {
-        let deadline_ms = self.elapsed_ms() + delay.as_millis() as u64;
+        let deadline_ms = self.inner.elapsed_ms.load(Ordering::SeqCst) + delay.as_millis() as u64;
         let notify = Arc::new(Notify::new());
 
         let mut timers = self.inner.timers.lock().unwrap();
@@ -209,7 +204,7 @@ mod tests {
     fn test_initial_state() {
         let clock = MockClock::new();
         assert_eq!(clock.elapsed(), Duration::ZERO);
-        assert_eq!(clock.elapsed_ms(), 0);
+        assert_eq!(clock.elapsed(), Duration::from_millis(0));
         assert_eq!(clock.pending_timer_count(), 0);
     }
 
@@ -220,7 +215,7 @@ mod tests {
         assert_eq!(clock.elapsed(), Duration::from_secs(5));
 
         clock.advance_ms(3000);
-        assert_eq!(clock.elapsed_ms(), 8000);
+        assert_eq!(clock.elapsed(), Duration::from_millis(8000));
     }
 
     #[test]
@@ -228,11 +223,11 @@ mod tests {
         let clock = MockClock::new();
         clock.advance_ms(5000);
         clock.advance_to_ms(10000);
-        assert_eq!(clock.elapsed_ms(), 10000);
+        assert_eq!(clock.elapsed(), Duration::from_millis(10000));
 
         // Advancing to a time in the past does nothing.
         clock.advance_to_ms(3000);
-        assert_eq!(clock.elapsed_ms(), 10000);
+        assert_eq!(clock.elapsed(), Duration::from_millis(10000));
     }
 
     #[test]
@@ -261,11 +256,11 @@ mod tests {
         let _t2 = clock.register_timer(Duration::from_secs(5));
 
         assert!(clock.fire_next_timer());
-        assert_eq!(clock.elapsed_ms(), 5000);
+        assert_eq!(clock.elapsed(), Duration::from_millis(5000));
         assert_eq!(clock.pending_timer_count(), 1);
 
         assert!(clock.fire_next_timer());
-        assert_eq!(clock.elapsed_ms(), 10000);
+        assert_eq!(clock.elapsed(), Duration::from_millis(10000));
         assert_eq!(clock.pending_timer_count(), 0);
 
         assert!(!clock.fire_next_timer());
@@ -280,7 +275,7 @@ mod tests {
 
         let fired = clock.fire_all_timers();
         assert_eq!(fired, 3);
-        assert_eq!(clock.elapsed_ms(), 7000);
+        assert_eq!(clock.elapsed(), Duration::from_millis(7000));
         assert_eq!(clock.pending_timer_count(), 0);
     }
 
@@ -291,7 +286,7 @@ mod tests {
         let _timer = clock.register_timer(Duration::from_secs(10));
 
         clock.reset();
-        assert_eq!(clock.elapsed_ms(), 0);
+        assert_eq!(clock.elapsed(), Duration::from_millis(0));
         assert_eq!(clock.pending_timer_count(), 0);
     }
 
@@ -301,6 +296,6 @@ mod tests {
         let clock2 = clock.clone();
 
         clock.advance_ms(1000);
-        assert_eq!(clock2.elapsed_ms(), 1000);
+        assert_eq!(clock2.elapsed(), Duration::from_millis(1000));
     }
 }

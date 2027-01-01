@@ -2468,7 +2468,7 @@ impl WorkflowContext {
     /// `ctx.time().now()` is read from the journal: the workflow's journaled start, then
     /// the moment the engine journaled each task result, fired timer, child outcome or
     /// event the workflow has received. It is the same at each point in the code on every
-    /// replay, and so are the `elapsed*` methods, which measure on the same clock. See
+    /// replay, and so is `elapsed`, which measures on the same clock. See
     /// [`WorkflowTime`].
     ///
     /// # Examples
@@ -2487,8 +2487,7 @@ impl WorkflowContext {
     ///     )));
     /// }
     ///
-    /// let elapsed_secs = ctx.time().elapsed_secs();
-    /// tracing::info!("Workflow running for {} seconds", elapsed_secs);
+    /// tracing::info!("Workflow running for {:?}", ctx.time().elapsed());
     /// # Ok(())
     /// # }
     /// ```
