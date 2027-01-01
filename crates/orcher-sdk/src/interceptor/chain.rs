@@ -32,13 +32,20 @@ impl InterceptorChain {
 
     /// Add an interceptor to the chain.
     pub fn add(&mut self, interceptor: impl InterceptorHook + 'static) {
-        if (&interceptor as &dyn Any).is::<TracingInterceptor>() {
+        self.add_kept(Arc::new(interceptor));
+    }
+
+    /// Add an interceptor the caller keeps a handle to, such as a
+    /// [`MetricsInterceptor`](super::MetricsInterceptor) whose snapshot it
+    /// reads later.
+    pub fn add_kept<I: InterceptorHook + 'static>(&mut self, interceptor: Arc<I>) {
+        if (&*interceptor as &dyn Any).is::<TracingInterceptor>() {
             self.spans = true;
         }
-        if (&interceptor as &dyn Any).is::<LoggingInterceptor>() {
+        if (&*interceptor as &dyn Any).is::<LoggingInterceptor>() {
             self.logs_failures = true;
         }
-        self.interceptors.push(Arc::new(interceptor));
+        self.interceptors.push(interceptor);
     }
 
     /// Add a shared interceptor to the chain.
@@ -111,6 +118,22 @@ impl std::fmt::Debug for InterceptorChain {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kept_interceptor_is_the_one_the_caller_holds() {
+        let metrics = Arc::new(super::super::MetricsInterceptor::new());
+        let mut chain = InterceptorChain::new();
+        chain.add_kept(metrics.clone());
+        chain.add_kept(Arc::new(TracingInterceptor::new()));
+        chain.add_kept(Arc::new(LoggingInterceptor::new()));
+        assert_eq!(chain.len(), 3);
+        assert!(chain.spans && chain.logs_failures);
+
+        let ctx = InterceptorContext::task("t-1", "Charge", 1, "default", "q");
+        chain.before_execution(&ctx);
+        chain.after_execution(&ctx, 5);
+        assert_eq!(metrics.snapshot().tasks.completed, 1);
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 

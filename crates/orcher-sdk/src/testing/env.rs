@@ -233,7 +233,7 @@ impl TestEnv {
     /// let env = TestEnv::new().with_mock_clock(clock.clone());
     ///
     /// clock.advance(Duration::from_secs(10));
-    /// assert_eq!(env.clock().unwrap().elapsed_ms(), 10000);
+    /// assert_eq!(env.clock().unwrap().elapsed(), Duration::from_millis(10000));
     /// ```
     pub fn with_mock_clock(mut self, clock: MockClock) -> Self {
         self.mock_clock = Some(clock);
@@ -253,7 +253,7 @@ impl TestEnv {
     ///
     /// let c = env.clock().unwrap();
     /// c.advance(Duration::from_secs(5));
-    /// assert_eq!(c.elapsed_ms(), 5000);
+    /// assert_eq!(c.elapsed(), Duration::from_millis(5000));
     /// ```
     pub fn clock(&self) -> Option<&MockClock> {
         self.mock_clock.as_ref()
@@ -1049,16 +1049,16 @@ mod tests {
         let env = TestEnv::new().with_mock_clock(clock.clone());
 
         assert!(env.clock().is_some());
-        assert_eq!(env.clock().unwrap().elapsed_ms(), 0);
+        assert_eq!(env.clock().unwrap().elapsed(), Duration::from_millis(0));
 
         clock.advance(Duration::from_secs(5));
-        assert_eq!(env.clock().unwrap().elapsed_ms(), 5000);
+        assert_eq!(env.clock().unwrap().elapsed(), Duration::from_millis(5000));
 
         env.advance_time(Duration::from_secs(3));
-        assert_eq!(clock.elapsed_ms(), 8000);
+        assert_eq!(clock.elapsed(), Duration::from_millis(8000));
 
         env.advance_time_ms(2000);
-        assert_eq!(clock.elapsed_ms(), 10000);
+        assert_eq!(clock.elapsed(), Duration::from_millis(10000));
     }
 
     #[test]

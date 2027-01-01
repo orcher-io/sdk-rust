@@ -97,6 +97,7 @@ pub(crate) fn execution_span(ctx: &InterceptorContext) -> tracing::Span {
 /// feature.
 #[cfg(feature = "opentelemetry")]
 pub mod otel {
+    pub use super::super::otel_metrics::MetricsInterceptor;
     use super::run_trace_ids;
     use opentelemetry::trace::{
         Span as _, SpanContext, SpanId, Status, TraceContextExt, TraceFlags, TraceId, TraceState,

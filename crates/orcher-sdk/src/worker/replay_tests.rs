@@ -703,6 +703,14 @@ async fn a_saga_step_whose_compensation_input_cannot_be_encoded_does_not_run() {
     assert!(message.contains("deliberately unencodable"), "{message}");
 }
 
+/// A time from `ctx.time()`, in whole seconds since the UNIX epoch, as the
+/// fake engine's entries are compared.
+fn secs(at: std::time::SystemTime) -> i64 {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs() as i64
+}
+
 #[tokio::test]
 async fn workflow_time_comes_from_the_journal_and_is_the_same_on_every_replay() {
     let readings: Arc<Mutex<Vec<(&'static str, i64)>>> = Arc::default();
@@ -714,14 +722,14 @@ async fn workflow_time_comes_from_the_journal_and_is_the_same_on_every_replay() 
                 seen.lock().unwrap().push((label, value));
                 value
             };
-            let started = read("started", ctx.time().now());
+            let started = read("started", secs(ctx.time().now()));
             ctx.execute_task_by_name::<u32, String>("step_a", 1).await?;
-            let after_task = read("after task", ctx.time().now());
+            let after_task = read("after task", secs(ctx.time().now()));
             ctx.sleep(Duration::from_secs(60)).await?;
-            let after_timer = read("after timer", ctx.time().now());
+            let after_timer = read("after timer", secs(ctx.time().now()));
             ctx.execute("closure_c", || async { Ok(1u32) }).await?;
-            let after_closure = read("after closure", ctx.time().now());
-            let elapsed = read("elapsed", ctx.time().elapsed_secs() as i64);
+            let after_closure = read("after closure", secs(ctx.time().now()));
+            let elapsed = read("elapsed", ctx.time().elapsed().as_secs() as i64);
             output_of(vec![
                 started,
                 after_task,
@@ -1373,13 +1381,13 @@ async fn a_held_run_reads_each_time_once_where_a_replay_reads_it() {
                 seen.lock().unwrap().push(value);
                 value
             };
-            let started = read(ctx.time().now());
+            let started = read(secs(ctx.time().now()));
             ctx.execute_task_by_name::<u32, String>("step_a", 1).await?;
-            let after_task = read(ctx.time().now());
+            let after_task = read(secs(ctx.time().now()));
             ctx.sleep(Duration::from_secs(60)).await?;
-            let after_timer = read(ctx.time().now());
+            let after_timer = read(secs(ctx.time().now()));
             ctx.execute("closure_c", || async { Ok(1u32) }).await?;
-            let after_closure = read(ctx.time().now());
+            let after_closure = read(secs(ctx.time().now()));
             output_of(vec![started, after_task, after_timer, after_closure])
         })
     });

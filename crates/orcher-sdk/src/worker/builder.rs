@@ -446,6 +446,29 @@ impl WorkerBuilder {
         self
     }
 
+    /// Adds an interceptor the program keeps a handle to, in the same place
+    /// in the order as [`interceptor`](Self::interceptor) would.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use orcher_sdk::prelude::*;
+    /// # use orcher_sdk::interceptor::MetricsInterceptor;
+    /// # use std::sync::Arc;
+    /// let metrics = Arc::new(MetricsInterceptor::new());
+    /// let builder = WorkerBuilder::new().shared_interceptor(metrics.clone());
+    ///
+    /// // Later, read what the worker counted.
+    /// println!("workflow runs started: {}", metrics.snapshot().workflows.started);
+    /// ```
+    pub fn shared_interceptor<I: InterceptorHook + 'static>(
+        mut self,
+        interceptor: std::sync::Arc<I>,
+    ) -> Self {
+        self.interceptor_chain.add_kept(interceptor);
+        self
+    }
+
     /// Encrypts every payload this worker sends with AES-256-GCM and
     /// decrypts every payload it receives, with the key the clients use
     /// ([`ClientConfig::encryption`](crate::client::ClientConfig::encryption)).
