@@ -93,6 +93,7 @@ pub mod actor;
 pub mod client;
 pub mod debugging;
 pub mod encryption;
+pub mod environment;
 pub mod error;
 pub mod interceptor;
 pub mod payload;

@@ -8,9 +8,14 @@ use std::time::Duration;
 #[non_exhaustive]
 pub struct ClientConfig {
     /// Server URL, for example `http://localhost:50051`.
+    ///
+    /// Defaults to the `ORCHER_SERVER_URL` environment variable, else
+    /// `http://localhost:50051`. An empty value counts as not set.
     pub server_url: String,
 
-    /// Namespace used when a call does not name one.
+    /// Namespace used when a call does not name one. Defaults to the
+    /// `ORCHER_NAMESPACE` environment variable, else `"default"`. An empty
+    /// value counts as not set.
     pub namespace: String,
 
     /// Timeout applied to each request.
@@ -52,11 +57,18 @@ pub struct ClientConfig {
     /// [`ClientConfig::compression`].
     pub compression: Option<crate::Compression>,
 
-    /// API key that authenticates with the server (default: None).
+    /// API key that authenticates with the server. Unless set, or when set
+    /// to an empty key, connecting reads the `ORCHER_API_KEY` environment
+    /// variable.
     ///
     /// When set, every gRPC request carries an `authorization: Bearer <key>` header.
     /// Obtain a key by registering a service with the orchestrator.
     pub api_key: Option<String>,
+
+    /// Send no API key, also when `ORCHER_API_KEY` is set (default: false):
+    /// for a second engine that must not get the first one's key. Connecting
+    /// fails if [`api_key`](Self::api_key) is set too.
+    pub no_api_key: bool,
 
     /// Organization to act for (default: None).
     ///
@@ -140,8 +152,8 @@ pub struct ClientTlsConfig {
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
-            server_url: "http://localhost:50051".to_string(),
-            namespace: "default".to_string(),
+            server_url: crate::environment::server_url(""),
+            namespace: crate::environment::namespace(""),
             timeout: Duration::from_secs(30),
             identity: format!("orcher-client-{}", uuid::Uuid::new_v4()),
             use_payload_format: true,
@@ -150,7 +162,8 @@ impl Default for ClientConfig {
             reject_unencrypted: false,
             encryption: None,
             compression: None,
-            api_key: None,         // unauthenticated
+            api_key: None, // ORCHER_API_KEY, read when connecting
+            no_api_key: false,
             organization_id: None, // scoped by the key, if at all
             tls: None,             // plain TCP
         }
@@ -251,6 +264,14 @@ impl ClientConfig {
     /// Authenticate with this API key.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Send no API key, also when `ORCHER_API_KEY` is set. See
+    /// [`ClientConfig::no_api_key`](#structfield.no_api_key).
+    pub fn no_api_key(mut self) -> Self {
+        self.api_key = None;
+        self.no_api_key = true;
         self
     }
 

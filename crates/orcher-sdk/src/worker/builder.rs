@@ -35,6 +35,9 @@ pub struct WorkerBuilder {
     pub(crate) config: WorkerConfig,
     registry: Registry,
     interceptor_chain: InterceptorChain,
+    /// Whether the code set the number of live runs, which then wins over
+    /// `ORCHER_MAX_LIVE_RUNS`.
+    max_live_runs_set: bool,
 }
 
 impl WorkerBuilder {
@@ -69,10 +72,13 @@ impl WorkerBuilder {
             config,
             registry,
             interceptor_chain: InterceptorChain::new(),
+            max_live_runs_set: false,
         }
     }
 
-    /// Sets the server URL.
+    /// Sets the server URL. Without one, or with an empty one, the worker
+    /// uses the `ORCHER_SERVER_URL` environment variable, else
+    /// `http://localhost:50051`.
     ///
     /// # Example
     ///
@@ -86,7 +92,8 @@ impl WorkerBuilder {
         self
     }
 
-    /// Sets the namespace.
+    /// Sets the namespace. Without one, or with an empty one, the worker
+    /// uses the `ORCHER_NAMESPACE` environment variable, else `"default"`.
     ///
     /// # Example
     ///
@@ -278,6 +285,7 @@ impl WorkerBuilder {
     /// ```
     pub fn max_live_runs(mut self, max: usize) -> Self {
         self.config.max_live_runs = max;
+        self.max_live_runs_set = true;
         self
     }
 
@@ -340,8 +348,24 @@ impl WorkerBuilder {
     }
 
     /// Sets the API key that authenticates the worker with the server.
+    /// Without one, or with an empty one, the worker uses the
+    /// `ORCHER_API_KEY` environment variable.
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.config.api_key = Some(key.into());
+        let key = key.into();
+        if !key.trim().is_empty() {
+            self.config.no_api_key = false;
+        }
+        self.config.api_key = Some(key);
+        self
+    }
+
+    /// Sends no API key on any call the worker makes, also when
+    /// `ORCHER_API_KEY` is set: for a worker of a second engine that must not
+    /// get the first one's key. A later [`api_key`](Self::api_key) with a key
+    /// replaces it; an empty one does not bring the variable back.
+    pub fn no_api_key(mut self) -> Self {
+        self.config.api_key = None;
+        self.config.no_api_key = true;
         self
     }
 
@@ -536,13 +560,24 @@ impl WorkerBuilder {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn build(self) -> Result<Worker> {
-        if self.config.server_url.is_empty() {
-            return Err(Error::Worker(
-                crate::error::WorkerError::InvalidConfiguration(
-                    "server_url cannot be empty".to_string(),
-                ),
-            ));
+    pub async fn build(mut self) -> Result<Worker> {
+        // An empty value in code counts as not given.
+        self.config.server_url = crate::environment::server_url(&self.config.server_url);
+        self.config.namespace = crate::environment::namespace(&self.config.namespace);
+        let api_key = if self.config.no_api_key {
+            None
+        } else {
+            self.config.api_key.as_deref()
+        };
+        self.config.api_key = crate::environment::api_key(api_key, self.config.no_api_key)
+            .map_err(|reason| {
+                Error::Worker(crate::error::WorkerError::InvalidConfiguration(reason))
+            })?;
+        if !self.max_live_runs_set {
+            self.config.max_live_runs =
+                super::live_runs::max_live_runs_checked().map_err(|reason| {
+                    Error::Worker(crate::error::WorkerError::InvalidConfiguration(reason))
+                })?;
         }
 
         if self.config.task_queue.is_empty() {
@@ -786,15 +821,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_builder_validation_empty_url() {
-        let result = WorkerBuilder::new()
+    async fn an_empty_server_url_counts_as_not_given() {
+        let worker = WorkerBuilder::new()
             .server_url("")
+            .namespace("")
             .task_queue("test-queue")
             .build()
-            .await;
+            .await
+            .unwrap();
 
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), Error::Worker(_)));
+        // ORCHER_SERVER_URL and ORCHER_NAMESPACE, else the defaults.
+        assert_eq!(
+            worker.config().server_url,
+            crate::environment::server_url("")
+        );
+        assert_eq!(worker.config().namespace, crate::environment::namespace(""));
     }
 
     #[tokio::test]

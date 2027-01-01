@@ -158,7 +158,12 @@ impl Client {
     /// settings are rejected.
     ///
     /// [`ClientError::ConnectionFailed`]: crate::error::ClientError::ConnectionFailed
-    pub async fn with_config(config: ClientConfig) -> Result<Self> {
+    pub async fn with_config(mut config: ClientConfig) -> Result<Self> {
+        // An empty value in code counts as not given.
+        config.server_url = crate::environment::server_url(&config.server_url);
+        config.namespace = crate::environment::namespace(&config.namespace);
+        config.api_key = crate::environment::api_key(config.api_key.as_deref(), config.no_api_key)
+            .map_err(Error::Configuration)?;
         tracing::info!(
             server_url = %config.server_url,
             namespace = %config.namespace,
@@ -334,6 +339,7 @@ impl Client {
     /// Clones taken before this call keep their old credentials.
     pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
         self.config.api_key = Some(key.into());
+        self.config.no_api_key = false;
         self.rebuilt()
     }
 
@@ -929,6 +935,7 @@ mod tests {
             encryption: None,
             compression: None,
             api_key: None,
+            no_api_key: false,
             organization_id: None,
             tls: None,
         };
