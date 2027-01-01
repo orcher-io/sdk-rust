@@ -178,7 +178,7 @@ handle
     .await?;
 ```
 
-An update can carry an id of your choosing, such as the id of the request that asked for it. A second call under the same id joins the update while it still waits for its answer, so a retry does not run the handler twice. Once the update is answered, asking again under the id can run it again:
+An update can carry an id of your choosing, such as the id of the request that asked for it. A second call under the same id joins the update while it still waits for its answer, so a retry does not run the handler twice. Once the update is answered, asking again under the id can run it again. On engines before 0.8.0, only calls that reach the same engine join:
 
 ```rust
 use orcher_sdk::client::UpdateOptions;
