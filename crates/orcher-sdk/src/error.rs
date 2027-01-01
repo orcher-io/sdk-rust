@@ -2269,6 +2269,45 @@ mod typed_client_error_tests {
         }
     }
 
+    /// A refused or failed update and a failed actor operation keep the
+    /// handler's own message and type, under codes of their own.
+    #[test]
+    fn an_application_failure_keeps_its_message_and_type() {
+        let err: Error =
+            CoreError::update_failed("no stock", Some("OutOfStock".to_string())).into();
+        assert_eq!(err.code().to_string(), "UPDATE_FAILED");
+        assert!(err.is_update_failure() && !err.is_retryable());
+        assert!(matches!(
+            &err,
+            Error::Client(ClientError::UpdateFailed { message, error_type })
+                if message == "no stock" && error_type.as_deref() == Some("OutOfStock")
+        ));
+
+        let err: Error = CoreError::update_rejected("closed", None).into();
+        assert_eq!(err.code().to_string(), "UPDATE_REJECTED");
+        assert!(err.is_update_failure());
+
+        let failure = orcher_sdk_core::error::ActorOperationFailure::new(
+            "Wallet",
+            "w-7",
+            "charge",
+            "card declined",
+        )
+        .with_error_type("Declined");
+        let err: Error = CoreError::from(failure).into();
+        assert_eq!(err.code().to_string(), "ACTOR_OPERATION_FAILED");
+        assert!(!err.is_update_failure());
+        assert_eq!(
+            err.to_string(),
+            "Actor operation Wallet.charge on key 'w-7' failed: card declined"
+        );
+        assert!(matches!(
+            &err,
+            Error::Client(ClientError::ActorOperationFailed { error_type, .. })
+                if error_type.as_deref() == Some("Declined")
+        ));
+    }
+
     /// A refused call carries sdk-core's code, spelled as in Go and Java.
     #[test]
     fn a_refused_call_has_the_cores_code() {
