@@ -174,6 +174,12 @@ pub enum ErrorCode {
     DataLoss,
     /// No more specific code applies.
     Unknown,
+    /// The workflow refused an update before applying it.
+    UpdateRejected,
+    /// The workflow's update handler failed while applying the update.
+    UpdateFailed,
+    /// An actor operation's handler failed.
+    ActorOperationFailed,
 }
 
 impl ErrorCode {
@@ -202,6 +208,9 @@ impl ErrorCode {
             Core::Unimplemented => Self::Unimplemented,
             Core::DataLoss => Self::DataLoss,
             Core::Internal => Self::Internal,
+            Core::UpdateRejected => Self::UpdateRejected,
+            Core::UpdateFailed => Self::UpdateFailed,
+            Core::ActorOperationFailed => Self::ActorOperationFailed,
             _ => Self::Unknown,
         }
     }
@@ -257,6 +266,9 @@ impl std::fmt::Display for ErrorCode {
             Self::Unimplemented => "UNIMPLEMENTED",
             Self::DataLoss => "DATA_LOSS",
             Self::Unknown => "UNKNOWN",
+            Self::UpdateRejected => "UPDATE_REJECTED",
+            Self::UpdateFailed => "UPDATE_FAILED",
+            Self::ActorOperationFailed => "ACTOR_OPERATION_FAILED",
         };
         write!(f, "{}", s)
     }
@@ -783,6 +795,50 @@ pub enum ClientError {
         retryable: bool,
     },
 
+    /// The workflow refused an update before applying it, so nothing
+    /// changed. `message` is what the workflow's code said, and `error_type`
+    /// the type of error it raised, when it named one.
+    #[error("Update rejected: {message}")]
+    #[non_exhaustive]
+    UpdateRejected {
+        /// What the workflow's code said
+        message: String,
+        /// The type of error it raised, when it named one
+        error_type: Option<String>,
+    },
+
+    /// The workflow's update handler failed while applying the update, so
+    /// changes it made before failing may stand. An engine that does not
+    /// tell a refusal apart reports a refused update this way too. Fields as
+    /// for [`ClientError::UpdateRejected`].
+    #[error("Update failed: {message}")]
+    #[non_exhaustive]
+    UpdateFailed {
+        /// What the workflow's code said
+        message: String,
+        /// The type of error it raised, when it named one
+        error_type: Option<String>,
+    },
+
+    /// An actor operation's handler failed. `message` is what it said, and
+    /// `error_type` the type of error it raised, when it named one and the
+    /// engine passes it on. An operation that timed out or was canceled
+    /// keeps its own error.
+    #[error("Actor operation {actor}.{operation} on key '{key}' failed: {message}")]
+    #[non_exhaustive]
+    ActorOperationFailed {
+        /// The actor type
+        actor: String,
+        /// The actor instance
+        key: String,
+        /// The operation called
+        operation: String,
+        /// What the operation's code said
+        message: String,
+        /// The type of error it raised, when it named one
+        error_type: Option<String>,
+    },
+
     /// Request failed
     #[error("Request failed: {0}")]
     RequestFailed(
@@ -1043,6 +1099,34 @@ impl From<orcher_sdk_core::error::Error> for Error {
             CoreError::Deserialization(msg) => Error::Serialization(msg),
             CoreError::InvalidPayload { reason, .. } => Error::Serialization(reason),
             CoreError::Codec(msg) => Error::Serialization(msg),
+
+            // The application's own refusals and failures.
+            CoreError::UpdateRejected {
+                message,
+                error_type,
+                ..
+            } => Error::Client(ClientError::UpdateRejected {
+                message,
+                error_type,
+            }),
+            CoreError::UpdateFailed {
+                message,
+                error_type,
+                ..
+            } => Error::Client(ClientError::UpdateFailed {
+                message,
+                error_type,
+            }),
+            CoreError::ActorOperationFailed(failure) => {
+                let failure = *failure;
+                Error::Client(ClientError::ActorOperationFailed {
+                    actor: failure.actor,
+                    key: failure.key,
+                    operation: failure.operation,
+                    message: failure.message,
+                    error_type: failure.error_type,
+                })
+            }
 
             // A call the engine refused.
             CoreError::Status(status) => Error::Client(ClientError::Failed {
@@ -1364,6 +1448,9 @@ impl Error {
                 ClientError::ServerError { .. } => ErrorCode::ServerError,
                 ClientError::Serialization(_) => ErrorCode::SerializationError,
                 ClientError::Deserialization(_) => ErrorCode::SerializationError,
+                ClientError::UpdateRejected { .. } => ErrorCode::UpdateRejected,
+                ClientError::UpdateFailed { .. } => ErrorCode::UpdateFailed,
+                ClientError::ActorOperationFailed { .. } => ErrorCode::ActorOperationFailed,
             },
             Error::Worker(s) => match s {
                 WorkerError::InvalidConfiguration(_) => ErrorCode::InvalidConfiguration,

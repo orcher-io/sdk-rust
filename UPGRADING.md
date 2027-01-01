@@ -37,6 +37,23 @@ A worker whose code does not set `max_live_runs` now refuses to build when
 `ORCHER_MAX_LIVE_RUNS` is not a whole number of at least 0, naming the
 variable. Before, such a value meant 0 without a word.
 
+A refused or failed update and a failed actor operation now have errors of
+their own, with the application's own message and error type, as in every
+Orcher SDK. An update whose handler returned an error was
+`Error::Other("Internal SDK error: Update rejected: ...")` with code
+`UNKNOWN`; it is now `ClientError::UpdateFailed { message, error_type }`
+with code `UPDATE_FAILED`, and `ClientError::UpdateRejected` with code
+`UPDATE_REJECTED` when the workflow has no handler for it, from an engine
+that tells the two apart. A failed actor operation was
+`WorkflowError::ExecutionFailed` with the actor in its text; it is now
+`ClientError::ActorOperationFailed { actor, key, operation, message,
+error_type }` with code `ACTOR_OPERATION_FAILED`. `message` is what the
+handler said, with nothing in front. To give a failure a type, return a
+`TaskError::application(error_type, message)` from the update handler or
+the operation. Timeouts and cancellations keep their errors. On the worker,
+an update whose handler returns an error is now reported as failed, not
+refused, as the other SDKs report it.
+
 ## 0.21.1 and 0.22.0
 
 This release builds on sdk-core 0.30.1. A crate that also depends on

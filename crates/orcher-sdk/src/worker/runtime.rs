@@ -659,10 +659,12 @@ impl ExecutionRuntime {
                     update_id: id.clone(),
                     answer: Some(match ctx.handle_update_request(name, args.clone()).await {
                         Ok(output) => update_answer::Answer::Value(data(output)),
-                        Err(e) => update_answer::Answer::Rejected(Failure {
-                            message: e.to_string(),
-                            ..Default::default()
-                        }),
+                        // No handler ran, so nothing changed: a refusal.
+                        Err(e) if !ctx.has_update_handler(name) => {
+                            update_answer::Answer::Rejected(update_failure(e))
+                        }
+                        // The handler failed: what it changed before may stand.
+                        Err(e) => update_answer::Answer::Failed(update_failure(e)),
                     }),
                     ..Default::default()
                 }),
@@ -751,6 +753,27 @@ fn reported_failure(error: &orcher_sdk_core::Error) -> Failure {
         },
         None => Failure {
             message: error.to_string(),
+            ..Default::default()
+        },
+    }
+}
+
+/// An update handler's error as the failure its caller is told of: the
+/// message and type a [`TaskError::Application`](crate::error::TaskError::Application)
+/// names, or only the message for any other error.
+fn update_failure(error: Error) -> Failure {
+    match error {
+        Error::Task(crate::error::TaskError::Application {
+            error_type,
+            message,
+            ..
+        }) => Failure {
+            message,
+            error_type,
+            ..Default::default()
+        },
+        other => Failure {
+            message: other.to_string(),
             ..Default::default()
         },
     }

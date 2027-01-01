@@ -1821,6 +1821,13 @@ fn cart() -> WorkflowHandlerFn {
             ctx.register_update_handler("add", move |amount: i64| {
                 let added = added.clone();
                 async move {
+                    if amount < 0 {
+                        return Err(crate::error::TaskError::application(
+                            "NegativeAmount",
+                            format!("cannot add {amount}"),
+                        )
+                        .into());
+                    }
                     let mut total = added.lock().unwrap();
                     *total += amount;
                     Ok(*total)
@@ -1898,6 +1905,34 @@ fn query_answer(answer: &RunActivationResult) -> serde_json::Value {
         Some(kernel::query_answer::Answer::Value(value)) => value_of(Some(value)),
         other => panic!("the query was not answered: {other:?}"),
     }
+}
+
+/// A handler that fails tells its caller its own message and error type,
+/// as a failed update; an update with no handler is refused.
+#[tokio::test]
+async fn a_failed_update_keeps_its_message_and_type_and_one_with_no_handler_is_refused() {
+    let runtime = runtime_holding(cart(), 0).await;
+    let engine = FakeEngine::new();
+    ask(&runtime, &engine, None, None).await;
+
+    let (failed, _) = ask(&runtime, &engine, Some(("u-1", "add", -3)), None).await;
+    match &failed.updates[0].answer {
+        Some(kernel::update_answer::Answer::Failed(failure)) => {
+            assert_eq!(failure.message, "cannot add -3");
+            assert_eq!(failure.error_type, "NegativeAmount");
+        }
+        other => panic!("not a failed update: {other:?}"),
+    }
+
+    let (refused, _) = ask(&runtime, &engine, Some(("u-2", "remove", 1)), None).await;
+    assert!(
+        matches!(
+            &refused.updates[0].answer,
+            Some(kernel::update_answer::Answer::Rejected(_))
+        ),
+        "{:?}",
+        refused.updates
+    );
 }
 
 /// What an update changed stays: an update the engine already answered runs
