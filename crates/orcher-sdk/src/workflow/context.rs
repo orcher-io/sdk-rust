@@ -2,6 +2,7 @@
 //! queries and updates.
 
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 use crate::task::IntoTaskName;
 use crate::workflow::command::*;
 use crate::workflow::executable::{ClosureExecution, Executable};
@@ -931,7 +932,7 @@ impl WorkflowContext {
         let update = self.state.lock().unwrap().update_to_replay.take();
         if let Some((name, args)) = update {
             if let Err(error) = self.handle_update_request(&name, args).await {
-                tracing::debug!(update = %name, %error, "a recorded update failed again on replay");
+                tracing::debug!(update = %LogText(&name), %error, "a recorded update failed again on replay");
             }
         }
     }
@@ -1179,7 +1180,7 @@ impl WorkflowContext {
 
             if let Some(result_bytes) = state.awaited(&task_id) {
                 tracing::trace!(
-                    task_id = %task_id,
+                    task_id = %LogText(&task_id),
                     result_len = result_bytes.len(),
                     "Replaying journaled task result"
                 );
@@ -1194,7 +1195,7 @@ impl WorkflowContext {
                 );
             } else {
                 tracing::trace!(
-                    task_id = %task_id,
+                    task_id = %LogText(&task_id),
                     "No journaled task result; scheduling the task"
                 );
             }
@@ -1544,9 +1545,9 @@ impl WorkflowContext {
         }
 
         tracing::info!(
-            workflow_id = %self.execution.workflow_id,
-            child_workflow_id = %workflow_id,
-            child_workflow_type = %workflow_type,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            child_workflow_id = %LogText(&workflow_id),
+            child_workflow_type = %LogText(&workflow_type),
             already_done = already_done,
             "Started child workflow"
         );
@@ -1570,8 +1571,8 @@ impl WorkflowContext {
         state.workflow_state.insert(key.to_string(), value_bytes);
 
         tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
-            key = %key,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            key = %LogText(&key),
             "Set workflow state"
         );
 
@@ -1627,8 +1628,8 @@ impl WorkflowContext {
         let seq = kernel_sequence.unwrap_or_else(|| self.state.lock().unwrap().sequence);
 
         tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
-            event_name = %event_name,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            event_name = %LogText(&event_name),
             "Suspending workflow to wait for event"
         );
 
@@ -1699,8 +1700,8 @@ impl WorkflowContext {
             ))
         })?;
         tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
-            event_name = %event_name,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            event_name = %LogText(&event_name),
             "Event retrieved from buffer"
         );
         Ok(Some(event))
@@ -1784,10 +1785,10 @@ impl WorkflowContext {
         });
 
         tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
-            event_name = %event_name,
-            timeout_secs = %timeout.as_secs(),
-            timer_id = %timer_id,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            event_name = %LogText(&event_name),
+            timeout_secs = %LogText(&timeout.as_secs()),
+            timer_id = %LogText(&timer_id),
             "Suspending workflow to wait for event (with timeout)"
         );
 
@@ -1899,8 +1900,8 @@ impl WorkflowContext {
             })?;
 
             tracing::debug!(
-                workflow_id = %self.execution.workflow_id,
-                event_name = %event_name,
+                workflow_id = %LogText(&self.execution.workflow_id),
+                event_name = %LogText(&event_name),
                 "Event retrieved from buffer (with timeout)"
             );
 
@@ -1909,9 +1910,9 @@ impl WorkflowContext {
 
         if timer_fired {
             tracing::debug!(
-                workflow_id = %self.execution.workflow_id,
-                event_name = %event_name,
-                timer_id = %timer_id,
+                workflow_id = %LogText(&self.execution.workflow_id),
+                event_name = %LogText(&event_name),
+                timer_id = %LogText(&timer_id),
                 "Wait for event timed out"
             );
             return Ok(Some(None));
@@ -2015,8 +2016,8 @@ impl WorkflowContext {
         state.query_handlers.insert(query_name.to_string(), handler);
 
         tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
-            query_name = %query_name,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            query_name = %LogText(&query_name),
             "Query handler registered"
         );
     }
@@ -2131,8 +2132,8 @@ impl WorkflowContext {
                     )?;
 
                     tracing::debug!(
-                        session_id = %info.session_id,
-                        session_queue = %info.session_queue,
+                        session_id = %LogText(&info.session_id),
+                        session_queue = %LogText(&info.session_queue),
                         "Replaying session creation"
                     );
 
@@ -2179,8 +2180,8 @@ impl WorkflowContext {
         }
 
         tracing::debug!(
-            session_id = %session_id,
-            task_queue = %self.execution.task_queue,
+            session_id = %LogText(&session_id),
+            task_queue = %LogText(&self.execution.task_queue),
             "Scheduling session creation task"
         );
 
@@ -2268,8 +2269,8 @@ impl WorkflowContext {
             .insert(update_name.to_string(), wrapped_handler);
 
         tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
-            update_name = %update_name,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            update_name = %LogText(&update_name),
             "Update handler registered"
         );
     }
@@ -2362,8 +2363,8 @@ impl WorkflowContext {
             .push_back((position, payload, at_ms));
 
         tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
-            event_name = %name,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            event_name = %LogText(&name),
             "Event buffered"
         );
     }
@@ -2415,7 +2416,7 @@ impl WorkflowContext {
         });
 
         tracing::debug!(
-            workflow_id = %self.execution.workflow_id,
+            workflow_id = %LogText(&self.execution.workflow_id),
             "Automatic base queries registered"
         );
     }
@@ -2545,8 +2546,8 @@ impl WorkflowContext {
         self.add_command(command);
 
         tracing::info!(
-            workflow_id = %self.execution.workflow_id,
-            workflow_type = %self.execution.workflow_type,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            workflow_type = %LogText(&self.execution.workflow_type),
             "Workflow restarting with fresh execution"
         );
 
@@ -2635,8 +2636,8 @@ impl WorkflowContext {
         self.add_command(command);
 
         tracing::info!(
-            workflow_id = %self.execution.workflow_id,
-            current_workflow_type = %self.execution.workflow_type,
+            workflow_id = %LogText(&self.execution.workflow_id),
+            current_workflow_type = %LogText(&self.execution.workflow_type),
             "Workflow restarting with fresh execution and new input"
         );
 

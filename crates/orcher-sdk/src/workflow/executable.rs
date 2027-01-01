@@ -32,6 +32,7 @@
 //! ```
 
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 use crate::workflow::WorkflowContext;
 use metrics::{counter, histogram};
 use serde::{de::DeserializeOwned, Serialize};
@@ -167,8 +168,8 @@ where
             }
 
             tracing::trace!(
-                task_id = %task_id,
-                step_name = %step_name,
+                task_id = %LogText(&task_id),
+                step_name = %LogText(&step_name),
                 replaying = replaying,
                 has_cached = cached_result.is_some(),
                 cached_len = cached_result.as_ref().map(|v| v.len()).unwrap_or(0),
@@ -202,8 +203,8 @@ where
             // No journaled result: replay has caught up with the journal and this is
             // the next step to run. Fall through to schedule it.
             tracing::info!(
-                task_id = %task_id,
-                step_name = %step_name,
+                task_id = %LogText(&task_id),
+                step_name = %LogText(&step_name),
                 "Task result not in cache during replay - this is a new step, will execute fresh"
             );
         }
@@ -223,8 +224,8 @@ where
         })?;
 
         tracing::debug!(
-            task_id = %task_id,
-            step_name = %step_name,
+            task_id = %LogText(&task_id),
+            step_name = %LogText(&step_name),
             "Scheduling task execution (will be sent to server)"
         );
 
@@ -435,8 +436,8 @@ where
                 .increment(1);
 
                 tracing::debug!(
-                    step_id = %step_id,
-                    step_name = %step_name,
+                    step_id = %LogText(&step_id),
+                    step_name = %LogText(&step_name),
                     "Replaying closure execution from journal"
                 );
 
@@ -461,8 +462,8 @@ where
 
             // No journaled result: replay has caught up and this is the next step.
             tracing::info!(
-                step_id = %step_id,
-                step_name = %step_name,
+                step_id = %LogText(&step_id),
+                step_name = %LogText(&step_name),
                 "Closure result not in cache during replay - this is a new step, will execute fresh"
             );
         }
@@ -475,8 +476,8 @@ where
         .increment(1);
 
         tracing::debug!(
-            step_id = %step_id,
-            step_name = %step_name,
+            step_id = %LogText(&step_id),
+            step_name = %LogText(&step_name),
             "Executing closure (fresh execution)"
         );
 
@@ -552,8 +553,8 @@ where
         ctx.step_finished();
 
         tracing::info!(
-            step_id = %step_id,
-            step_name = %step_name,
+            step_id = %LogText(&step_id),
+            step_name = %LogText(&step_name),
             duration_ms = start.elapsed().as_millis(),
             "Closure executed successfully"
         );
@@ -607,8 +608,8 @@ pub(crate) fn decode_task_result<O: DeserializeOwned>(
     // when it was injected into the context.
     if result_bytes.is_empty() {
         tracing::error!(
-            task_id = %task_id,
-            task_type = %task_type,
+            task_id = %LogText(&task_id),
+            task_type = %LogText(&task_type),
             "Found an empty journaled task result during replay"
         );
         return Err(Error::Workflow(crate::error::WorkflowError::StateError(
@@ -631,9 +632,9 @@ pub(crate) fn decode_task_result<O: DeserializeOwned>(
                 .unwrap_or("task failed")
                 .to_string();
             tracing::info!(
-                task_id = %task_id,
-                task_type = %task_type,
-                reason = %reason,
+                task_id = %LogText(&task_id),
+                task_type = %LogText(&task_type),
+                reason = %LogText(&reason),
                 "Replaying terminal task failure from journal"
             );
             // A sentinel written before failures carried a type and category
@@ -660,10 +661,10 @@ pub(crate) fn decode_task_result<O: DeserializeOwned>(
 
     serde_json::from_slice(result_bytes).map_err(|e| {
         tracing::error!(
-            task_id = %task_id,
-            task_type = %task_type,
+            task_id = %LogText(&task_id),
+            task_type = %LogText(&task_type),
             result_len = result_bytes.len(),
-            error = %e,
+            error = %LogText(&e),
             "Failed to deserialize journaled task result"
         );
         Error::Serialization(format!(

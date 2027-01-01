@@ -2,6 +2,7 @@
 
 use crate::actor::{ActorInvocationClient, ActorRef};
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 use orcher_sdk_core::client::{
     ActorClient, ConnectOptions, Connection, NamespaceClient, StartWorkflowOpts,
     WorkflowClient as CoreClient,
@@ -165,8 +166,8 @@ impl Client {
         config.api_key = crate::environment::api_key(config.api_key.as_deref(), config.no_api_key)
             .map_err(Error::Configuration)?;
         tracing::info!(
-            server_url = %config.server_url,
-            namespace = %config.namespace,
+            server_url = %LogText(&config.server_url),
+            namespace = %LogText(&config.namespace),
             tls = config.tls.is_some() || crate::tls::is_https(&config.server_url),
             "Connecting to ORCHER server via gRPC"
         );
@@ -420,10 +421,10 @@ impl Client {
             .clone();
 
         tracing::info!(
-            workflow_type = %workflow_type,
-            workflow_id = %workflow_id,
-            task_queue = %options.task_queue,
-            namespace = %namespace,
+            workflow_type = %LogText(&workflow_type),
+            workflow_id = %LogText(&workflow_id),
+            task_queue = %LogText(&options.task_queue),
+            namespace = %LogText(&namespace),
             "Starting workflow"
         );
 
@@ -463,8 +464,8 @@ impl Client {
             .map_err(|e| Error::from(e).with_call_context("Failed to start workflow"))?;
 
         tracing::debug!(
-            workflow_id = %handle.workflow_id(),
-            run_id = %handle.run_id(),
+            workflow_id = %LogText(&handle.workflow_id()),
+            run_id = %LogText(&handle.run_id()),
             "Workflow started successfully"
         );
 
@@ -568,7 +569,7 @@ impl Client {
         let workflow_id = workflow_id.into();
 
         tracing::debug!(
-            workflow_id = %workflow_id,
+            workflow_id = %LogText(&workflow_id),
             run_id = ?run_id,
             "Getting workflow handle"
         );

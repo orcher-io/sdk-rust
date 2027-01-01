@@ -57,6 +57,7 @@
 //! ```
 
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 use crate::task::IntoTaskName;
 use crate::workflow::WorkflowContext;
 use serde::{de::DeserializeOwned, Serialize};
@@ -281,8 +282,8 @@ impl Saga {
         });
 
         tracing::debug!(
-            step = %self.steps_executed,
-            compensation = %compensation_task,
+            step = %LogText(&self.steps_executed),
+            compensation = %LogText(&compensation_task),
             "Registered saga compensation"
         );
     }
@@ -315,7 +316,7 @@ impl Saga {
         }
 
         tracing::info!(
-            total_compensations = %self.compensations.len(),
+            total_compensations = %LogText(&self.compensations.len()),
             "Starting saga compensation (reverse order)"
         );
 
@@ -325,8 +326,8 @@ impl Saga {
 
         while let Some(entry) = self.compensations.pop_back() {
             tracing::info!(
-                step = %entry.step_number,
-                task = %entry.compensation_task,
+                step = %LogText(&entry.step_number),
+                task = %LogText(&entry.compensation_task),
                 "Executing compensation"
             );
 
@@ -347,8 +348,8 @@ impl Saga {
                 Ok(_) => {
                     successful_compensations += 1;
                     tracing::info!(
-                        step = %entry.step_number,
-                        task = %entry.compensation_task,
+                        step = %LogText(&entry.step_number),
+                        task = %LogText(&entry.compensation_task),
                         "Compensation successful"
                     );
                 }
@@ -360,9 +361,9 @@ impl Saga {
                 Err(e) => {
                     failed.push(entry.compensation_task.to_string());
                     tracing::error!(
-                        step = %entry.step_number,
-                        task = %entry.compensation_task,
-                        error = %e,
+                        step = %LogText(&entry.step_number),
+                        task = %LogText(&entry.compensation_task),
+                        error = %LogText(&e),
                         "Compensation failed"
                     );
 
@@ -375,8 +376,8 @@ impl Saga {
         }
 
         tracing::info!(
-            successful = %successful_compensations,
-            failed = %failed.len(),
+            successful = %LogText(&successful_compensations),
+            failed = %LogText(&failed.len()),
             "Saga compensation complete"
         );
 
@@ -414,7 +415,7 @@ impl Saga {
     pub fn commit(&mut self) {
         self.completed = true;
         tracing::info!(
-            steps = %self.steps_executed,
+            steps = %LogText(&self.steps_executed),
             "Saga committed successfully"
         );
     }
@@ -560,8 +561,8 @@ where
                 }
 
                 tracing::info!(
-                    step = %(self.saga.steps_executed + 1),
-                    action = %self.action_task,
+                    step = %LogText(&(self.saga.steps_executed + 1)),
+                    action = %LogText(&self.action_task),
                     "Saga step completed successfully"
                 );
 
@@ -575,9 +576,9 @@ where
             }
             Err(e) => {
                 tracing::error!(
-                    step = %(self.saga.steps_executed + 1),
-                    action = %self.action_task,
-                    error = %e,
+                    step = %LogText(&(self.saga.steps_executed + 1)),
+                    action = %LogText(&self.action_task),
+                    error = %LogText(&e),
                     "Saga step failed, starting compensation"
                 );
 

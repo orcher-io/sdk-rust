@@ -61,6 +61,7 @@
 //! ```
 
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -91,7 +92,7 @@ impl ReadFailure {
         tracing::debug!(
             target: "orcher_sdk::payload",
             type_name = type_name.unwrap_or("a value"),
-            error = %error,
+            error = %LogText(&error),
             "JSON could not be read"
         );
         Self {
@@ -126,7 +127,7 @@ impl std::fmt::Display for ReadFailure {
 /// Why bincode could not read `T`. Its messages can repeat values too.
 fn bincode_read_failure<T: ?Sized>(error: &bincode::Error) -> Error {
     let name = std::any::type_name::<T>();
-    tracing::debug!(target: "orcher_sdk::payload", type_name = name, error = %error, "bincode could not be read");
+    tracing::debug!(target: "orcher_sdk::payload", type_name = name, error = %LogText(&error), "bincode could not be read");
     Error::Serialization(format!("the bytes don't decode as `{name}` with bincode"))
 }
 

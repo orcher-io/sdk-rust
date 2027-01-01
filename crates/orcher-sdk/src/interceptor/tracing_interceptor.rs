@@ -1,5 +1,6 @@
 //! Built-in tracing interceptor using `tracing` spans.
 
+use crate::log_text::LogText;
 use orcher_sdk_core::interceptor::{InterceptorContext, InterceptorHook};
 
 /// Wraps each task attempt the worker runs in an `orcher.execution` span, at
@@ -91,19 +92,19 @@ pub(crate) fn execution_span(ctx: &InterceptorContext) -> tracing::Span {
         OperationType::Workflow => return tracing::Span::none(),
         OperationType::Task => tracing::info_span!(
             "orcher.execution",
-            otel.name = %format_args!("task.{}", ctx.operation_name),
-            orcher.task.name = %ctx.operation_name,
-            orcher.task.id = %ctx.operation_id,
+            otel.name = %format_args!("task.{}", LogText(&ctx.operation_name)),
+            orcher.task.name = %LogText(&ctx.operation_name),
+            orcher.task.id = %LogText(&ctx.operation_id),
             orcher.task.attempt = ctx.attempt,
-            orcher.workflow.id = of_workflow,
-            orcher.workflow.run_id = of_run,
+            orcher.workflow.id = of_workflow.map(|v| tracing::field::display(LogText(v))),
+            orcher.workflow.run_id = of_run.map(|v| tracing::field::display(LogText(v))),
             error = tracing::field::Empty,
         ),
         OperationType::Actor => tracing::info_span!(
             "orcher.execution",
-            otel.name = %format_args!("actor.{}", ctx.operation_name),
-            orcher.actor.name = %ctx.operation_name,
-            orcher.actor.key = %ctx.operation_id,
+            otel.name = %format_args!("actor.{}", LogText(&ctx.operation_name)),
+            orcher.actor.name = %LogText(&ctx.operation_name),
+            orcher.actor.key = %LogText(&ctx.operation_id),
             error = tracing::field::Empty,
         ),
     };
@@ -283,8 +284,8 @@ impl InterceptorHook for TracingInterceptor {
 
     fn before_execution(&self, ctx: &InterceptorContext) {
         tracing::debug!(
-            operation = %ctx.operation_type,
-            id = %ctx.operation_id,
+            operation = %LogText(&ctx.operation_type),
+            id = %LogText(&ctx.operation_id),
             "Execution started"
         );
     }
@@ -293,8 +294,8 @@ impl InterceptorHook for TracingInterceptor {
         #[cfg(feature = "opentelemetry")]
         run_span(ctx, None, duration_ms);
         tracing::debug!(
-            operation = %ctx.operation_type,
-            id = %ctx.operation_id,
+            operation = %LogText(&ctx.operation_type),
+            id = %LogText(&ctx.operation_id),
             duration_ms = duration_ms,
             "Execution completed"
         );
@@ -305,10 +306,10 @@ impl InterceptorHook for TracingInterceptor {
         #[cfg(feature = "opentelemetry")]
         run_span(ctx, Some(error), duration_ms);
         tracing::debug!(
-            operation = %ctx.operation_type,
-            id = %ctx.operation_id,
+            operation = %LogText(&ctx.operation_type),
+            id = %LogText(&ctx.operation_id),
             duration_ms = duration_ms,
-            error = %error,
+            error = %LogText(error),
             "Execution failed"
         );
     }

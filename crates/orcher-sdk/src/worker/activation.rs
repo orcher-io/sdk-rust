@@ -10,6 +10,7 @@
 //! that fails answers its failure with the same calls, made before it
 //! failed.
 
+use crate::log_text::LogText;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -138,7 +139,7 @@ impl ExecutionRuntime {
                 ctx.reached_so_far(),
             );
             if let Err(e) = host.checkpoint_activation(&so_far.encode_to_vec()) {
-                tracing::debug!(error = %e, "The calls made so far were not handed over");
+                tracing::debug!(error = %LogText(&e), "The calls made so far were not handed over");
             }
         });
         self.run_activation_with(activation, Some(hook)).await
@@ -187,7 +188,7 @@ pub(crate) fn decode_activation(bytes: &[u8]) -> Result<RunActivation, String> {
     RunActivation::decode(bytes).map_err(|e| {
         let message =
             format!("the worker host handed over bytes that are not a RunActivation: {e}");
-        tracing::error!(error = %e, "{message}");
+        tracing::error!(error = %LogText(&e), "{}", LogText(&message));
         message
     })
 }
@@ -210,7 +211,7 @@ pub(crate) fn load(activation: RunActivation, namespace: &str) -> Result<Loaded,
         .map(millis)
         .unwrap_or_else(|| {
             tracing::warn!(
-                workflow_id = %run.workflow_id,
+                workflow_id = %LogText(&run.workflow_id),
                 "The activation records no start time; workflow time starts now"
             );
             std::time::SystemTime::now()

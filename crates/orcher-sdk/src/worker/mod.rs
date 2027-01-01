@@ -54,6 +54,7 @@ pub mod registry;
 #[cfg(not(feature = "auto-register"))]
 mod registry;
 
+use crate::log_text::LogText;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -649,9 +650,9 @@ impl Worker {
         let mut shutdown_rx = self.shutdown_tx.subscribe();
 
         tracing::info!(
-            identity = %self.config.identity,
-            namespace = %self.config.namespace,
-            task_queue = %self.config.task_queue,
+            identity = %LogText(&self.config.identity),
+            namespace = %LogText(&self.config.namespace),
+            task_queue = %LogText(&self.config.task_queue),
             "Starting ORCHER Worker"
         );
 
@@ -706,7 +707,7 @@ impl Worker {
                 ))
             });
 
-        tracing::info!(identity = %self.config.identity, "Worker started");
+        tracing::info!(identity = %LogText(&self.config.identity), "Worker started");
         let _ = shutdown_rx.recv().await;
         tracing::info!("Shutdown signal received");
 
@@ -738,7 +739,7 @@ impl Worker {
             for name in registry.workflow_names() {
                 if let Some(registration) = registry.get_workflow(name) {
                     if let Some(handler) = &registration.handler {
-                        tracing::debug!(workflow_type = %name, "Registering workflow handler");
+                        tracing::debug!(workflow_type = %LogText(&name), "Registering workflow handler");
                         self.runtime
                             .register_workflow_handler(name.to_string(), handler.clone())
                             .await;
@@ -749,7 +750,7 @@ impl Worker {
             for name in registry.task_names() {
                 if let Some(registration) = registry.get_task(name) {
                     if let Some(handler) = &registration.handler {
-                        tracing::debug!(task_type = %name, "Registering task handler");
+                        tracing::debug!(task_type = %LogText(&name), "Registering task handler");
                         self.runtime
                             .register_task_handler(name.to_string(), handler.clone())
                             .await;
@@ -807,7 +808,7 @@ async fn run_workflows(
                 Err(message) => {
                     let refused = activation::unreadable(message).encode_to_vec();
                     if let Err(e) = host.complete_activation(&refused).await {
-                        tracing::error!(error = %e, "Failed to refuse the unreadable activation");
+                        tracing::error!(error = %LogText(&e), "Failed to refuse the unreadable activation");
                     }
                     drop(permit);
                     return;
@@ -850,7 +851,7 @@ async fn run_workflows(
             }
             drop(span);
             if let Err(e) = host.complete_activation(&answer.encode_to_vec()).await {
-                tracing::error!(error = %e, "Failed to hand the workflow activation's answer back");
+                tracing::error!(error = %LogText(&e), "Failed to hand the workflow activation's answer back");
             }
             drop(permit);
         });
@@ -879,7 +880,7 @@ async fn run_tasks(
             Ok(assignment) => assignment,
             Err(e) => {
                 tracing::error!(
-                    error = %e,
+                    error = %LogText(&e),
                     "The worker host handed over bytes that are not a TaskAssignment"
                 );
                 continue;
@@ -925,7 +926,7 @@ async fn run_tasks(
             });
             drop(span);
             if let Err(e) = host.complete_task(&outcome.encode_to_vec()).await {
-                tracing::error!(error = %e, "Failed to report the task's outcome");
+                tracing::error!(error = %LogText(&e), "Failed to report the task's outcome");
             }
             drop(permit);
         });
@@ -950,7 +951,7 @@ async fn run_actors(host: EncodedHost, executor: Arc<crate::actor::ActorExecutor
             Ok(operation) => operation,
             Err(e) => {
                 tracing::error!(
-                    error = %e,
+                    error = %LogText(&e),
                     "The worker host handed over bytes that are not an ActorOperation"
                 );
                 continue;
@@ -966,7 +967,7 @@ async fn run_actors(host: EncodedHost, executor: Arc<crate::actor::ActorExecutor
                 ..Default::default()
             };
             if let Err(e) = host.complete_actor_operation(&result.encode_to_vec()).await {
-                tracing::error!(error = %e, "Failed to report the actor operation's result");
+                tracing::error!(error = %LogText(&e), "Failed to report the actor operation's result");
             }
             drop(permit);
         });
@@ -980,10 +981,10 @@ async fn run_actor_operation(
     operation: &ActorOperation,
 ) -> actor_result::Result {
     tracing::info!(
-        actor = %operation.actor_name,
-        key = %operation.key,
-        operation = %operation.operation,
-        operation_id = %operation.operation_id,
+        actor = %LogText(&operation.actor_name),
+        key = %LogText(&operation.key),
+        operation = %LogText(&operation.operation),
+        operation_id = %LogText(&operation.operation_id),
         shared = operation.mode == ActorMode::Shared as i32,
         "Executing actor operation"
     );

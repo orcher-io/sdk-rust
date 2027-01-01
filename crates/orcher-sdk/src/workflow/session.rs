@@ -48,6 +48,7 @@
 //! ```
 
 use crate::error::{Error, WorkflowError};
+use crate::log_text::LogText;
 use crate::task::IntoTaskName;
 use crate::workflow::command::{ScheduleTaskCommand, WorkflowCommand};
 use crate::workflow::{TaskCall, WorkflowContext};
@@ -223,7 +224,7 @@ impl<'a> SessionContext<'a> {
     pub fn complete(&mut self) {
         if self.info.state != SessionState::Open {
             tracing::warn!(
-                session_id = %self.info.session_id,
+                session_id = %LogText(&self.info.session_id),
                 state = ?self.info.state,
                 "Attempted to complete session that is not open"
             );
@@ -267,8 +268,8 @@ impl<'a> SessionContext<'a> {
         self.ctx.add_command(WorkflowCommand::ScheduleTask(command));
 
         tracing::debug!(
-            session_id = %self.info.session_id,
-            session_queue = %self.info.session_queue,
+            session_id = %LogText(&self.info.session_id),
+            session_queue = %LogText(&self.info.session_queue),
             "Session completion scheduled"
         );
     }

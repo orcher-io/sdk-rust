@@ -2,6 +2,7 @@
 //!
 //! [`retry_with_policy`] applies a policy to any async operation.
 
+use crate::log_text::LogText;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -367,7 +368,7 @@ where
                     attempt = attempt,
                     max_attempts = policy.max_attempts,
                     next_interval_ms = interval.as_millis() as u64,
-                    error = %e,
+                    error = %LogText(&e),
                     "Retrying after error"
                 );
 

@@ -5,6 +5,7 @@ use super::Registry;
 use super::{InterceptorChain, Worker, WorkerConfig};
 use crate::error::{Error, Result};
 use crate::interceptor::InterceptorHook;
+use crate::log_text::LogText;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -628,10 +629,10 @@ impl WorkerBuilder {
         }
 
         tracing::info!(
-            server_url = %self.config.server_url,
-            namespace = %self.config.namespace,
-            task_queue = %self.config.task_queue,
-            identity = %self.config.identity,
+            server_url = %LogText(&self.config.server_url),
+            namespace = %LogText(&self.config.namespace),
+            task_queue = %LogText(&self.config.task_queue),
+            identity = %LogText(&self.config.identity),
             tasks = self.registry.task_count(),
             workflows = self.registry.workflow_count(),
             actors = {
@@ -687,7 +688,7 @@ impl WorkerBuilder {
         };
 
         tracing::info!(
-            identity = %self.config.identity,
+            identity = %LogText(&self.config.identity),
             "Worker built successfully"
         );
 

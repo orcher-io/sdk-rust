@@ -55,6 +55,7 @@
 //! ```
 
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 use crate::workflow::command::RecordStepResultCommand;
 use crate::workflow::WorkflowContext;
 /// The engine's step type for an inline closure (`STEP_TYPE_CLOSURE`).
@@ -113,21 +114,21 @@ pub fn extract_closure_commands(ctx: &WorkflowContext) -> Result<Vec<RecordStepR
         match step_type {
             Some(0) => {
                 tracing::trace!(
-                    step_id = %step_id,
+                    step_id = %LogText(&step_id),
                     "Skipping task step (handled via CompleteTaskExecution RPC)"
                 );
                 continue;
             }
             Some(1) => {
                 tracing::debug!(
-                    step_id = %step_id,
+                    step_id = %LogText(&step_id),
                     result_size = result_bytes.len(),
                     "Extracting closure result for server persistence"
                 );
             }
             Some(_) => {
                 tracing::warn!(
-                    step_id = %step_id,
+                    step_id = %LogText(&step_id),
                     step_type = ?step_type,
                     "Unknown step_type value - skipping to avoid incorrect recording"
                 );
@@ -137,7 +138,7 @@ pub fn extract_closure_commands(ctx: &WorkflowContext) -> Result<Vec<RecordStepR
                 // Every step records its type, so this indicates a bug. Skip rather
                 // than record the step under the wrong type.
                 tracing::warn!(
-                    step_id = %step_id,
+                    step_id = %LogText(&step_id),
                     "Step has no type information in step_type_map - skipping to avoid incorrect recording"
                 );
                 continue;
@@ -236,9 +237,9 @@ pub fn extract_failed_closure_commands(
         let execution_attempt = step_attempt_counts.get(&step_id).copied().unwrap_or(1);
 
         tracing::debug!(
-            step_id = %step_id,
+            step_id = %LogText(&step_id),
             attempt = execution_attempt,
-            error = %failure.message,
+            error = %LogText(&failure.message),
             "Extracting failed closure command"
         );
 
