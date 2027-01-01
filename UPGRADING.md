@@ -39,8 +39,8 @@ variable. Before, such a value meant 0 without a word.
 
 The `TracingInterceptor`'s spans now have the names and attributes of the
 other SDKs, so dashboards and queries built on the old ones need updating. A
-task attempt's span is exported as `task.<name>`, as before, but its
-attributes are now `orcher.task.name` (was `name`), `orcher.task.id` (was
+task attempt's span is now exported as `task.<name>` (was the task's name
+alone), and its attributes are `orcher.task.name` (was `name`), `orcher.task.id` (was
 `id`), `orcher.task.attempt` (was `attempt`), `orcher.workflow.id` and
 `orcher.workflow.run_id`; `operation`, `task_queue` and `namespace` are gone.
 An actor operation's span is `actor.<name>`, with `orcher.actor.name` and
