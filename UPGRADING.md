@@ -42,7 +42,7 @@ their own, with the application's own message and error type, as in every
 Orcher SDK. An update whose handler returned an error was
 `Error::Other("Internal SDK error: Update rejected: ...")` with code
 `UNKNOWN`; it is now `ClientError::UpdateFailed { message, error_type }`
-with code `UPDATE_FAILED`, and `ClientError::UpdateRejected` with code
+with code `UPDATE_FAILED` (`Error::is_update_failure()` is true for both), and `ClientError::UpdateRejected` with code
 `UPDATE_REJECTED` when the workflow has no handler for it, from an engine
 that tells the two apart. A failed actor operation was
 `WorkflowError::ExecutionFailed` with the actor in its text; it is now

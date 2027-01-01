@@ -1230,6 +1230,17 @@ impl Error {
         matches!(self, Error::Workflow(WorkflowError::Suspended { .. }))
     }
 
+    /// Whether this is a failed update, refused or not. Every failed update
+    /// is [`ClientError::UpdateFailed`] until an engine tells a refusal
+    /// apart, so checking this keeps catching refusals after an engine
+    /// upgrade.
+    pub fn is_update_failure(&self) -> bool {
+        matches!(
+            self,
+            Error::Client(ClientError::UpdateFailed { .. } | ClientError::UpdateRejected { .. })
+        )
+    }
+
     /// Whether this error is transient and may succeed on retry.
     ///
     /// Examples are connection failures, timeouts, 5xx and 429 server
