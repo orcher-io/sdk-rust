@@ -642,6 +642,7 @@ pub struct UpdateOptions {
 impl UpdateOptions {
     /// Send the update under `update_id`, for example an id your own request
     /// carries, so that a retried call joins the update it already started.
+    /// It must not be empty.
     pub fn with_update_id(mut self, update_id: impl Into<String>) -> Self {
         self.update_id = Some(update_id.into());
         self

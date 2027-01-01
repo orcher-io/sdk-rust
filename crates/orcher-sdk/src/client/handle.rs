@@ -1,6 +1,6 @@
 //! Handle to a single workflow execution.
 
-use crate::error::{Error, Result};
+use crate::error::{ClientError, Error, ErrorCode, Result};
 use orcher_sdk_core::client::WorkflowClient as CoreClient;
 use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
@@ -452,6 +452,11 @@ impl WorkflowHandle {
     /// connection does not run the handler twice. See
     /// [`UpdateOptions::update_id`] for when an id can run again.
     ///
+    /// # Errors
+    ///
+    /// An empty update id fails with [`ErrorCode::InvalidArgument`] before
+    /// anything is sent.
+    ///
     /// ```rust,no_run
     /// # use orcher_sdk::client::{UpdateOptions, WorkflowHandle};
     /// # async fn example(handle: WorkflowHandle) -> orcher_sdk::Result<()> {
@@ -476,6 +481,14 @@ impl WorkflowHandle {
         R: DeserializeOwned,
     {
         let update_name = update_name.into();
+        if options.update_id.as_deref() == Some("") {
+            return Err(Error::Client(ClientError::Failed {
+                code: ErrorCode::InvalidArgument,
+                message: "the update id is empty: leave it out to let the SDK choose one"
+                    .to_string(),
+                retryable: false,
+            }));
+        }
 
         tracing::debug!(
             workflow_id = %self.workflow_id,
@@ -581,6 +594,41 @@ mod tests {
         );
         let unbounded = async { Ok::<_, orcher_sdk_core::Error>(8) };
         assert_eq!(within(None, "query", unbounded).await.unwrap(), 8);
+    }
+
+    #[tokio::test]
+    async fn an_empty_update_id_is_refused_before_anything_is_sent() {
+        // Nothing listens on this port, so a call that reached the network
+        // would fail with a connection error, not this one.
+        let core_client = Arc::new(
+            orcher_sdk_core::Connection::lazy(orcher_sdk_core::ConnectOptions::new(
+                "http://127.0.0.1:9",
+            ))
+            .expect("a valid address")
+            .workflow_client(),
+        );
+        let handle = WorkflowHandle::new_with_namespace(
+            core_client,
+            "cart-9".to_string(),
+            None,
+            Some("default".to_string()),
+        );
+        let err = handle
+            .update_with_options::<_, u64>(
+                "add_item",
+                1,
+                UpdateOptions::default().with_update_id(""),
+            )
+            .await
+            .expect_err("an empty id is refused");
+        assert!(
+            matches!(
+                err,
+                Error::Client(ClientError::Failed { code: ErrorCode::InvalidArgument, ref message, .. })
+                    if message.contains("update id is empty")
+            ),
+            "{err:?}"
+        );
     }
 }
 
