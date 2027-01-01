@@ -1,5 +1,6 @@
 //! Built-in tracing interceptor using `tracing` spans.
 
+use crate::log_text::LogText;
 use orcher_sdk_core::interceptor::{InterceptorContext, InterceptorHook};
 
 /// Wraps each task attempt the worker runs in an `orcher.execution` span, at
@@ -306,9 +307,9 @@ impl InterceptorHook for TracingInterceptor {
         run_span(ctx, Some(error), duration_ms);
         tracing::debug!(
             operation = %ctx.operation_type,
-            id = %ctx.operation_id,
+            id = %LogText(&ctx.operation_id),
             duration_ms = duration_ms,
-            error = %error,
+            error = %LogText(error),
             "Execution failed"
         );
     }

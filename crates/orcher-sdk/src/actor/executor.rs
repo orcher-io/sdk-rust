@@ -59,6 +59,7 @@
 
 use crate::actor::ActorContext;
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 mod actor_metrics {
     pub const OPERATIONS_TOTAL: &str = "orcher_actor_operations_total";
     pub const OPERATIONS_FAILED_TOTAL: &str = "orcher_actor_operations_failed_total";
@@ -146,8 +147,8 @@ impl ActorExecutor {
         let operation = operation.into();
 
         debug!(
-            actor = %actor_name,
-            operation = %operation,
+            actor = %LogText(&actor_name),
+            operation = %LogText(&operation),
             "Registering actor handler"
         );
 
@@ -155,8 +156,8 @@ impl ActorExecutor {
         handlers.insert((actor_name.clone(), operation.clone()), handler);
 
         info!(
-            actor = %actor_name,
-            operation = %operation,
+            actor = %LogText(&actor_name),
+            operation = %LogText(&operation),
             "Actor handler registered"
         );
     }
@@ -227,9 +228,9 @@ impl ActorExecutor {
         let operation = operation.as_ref();
 
         debug!(
-            actor = %actor_name,
-            key = %key,
-            operation = %operation,
+            actor = %LogText(&actor_name),
+            key = %LogText(&key),
+            operation = %LogText(&operation),
             payload_size = payload.len(),
             "Executing actor operation"
         );
@@ -245,8 +246,8 @@ impl ActorExecutor {
             Some(h) => h,
             None => {
                 warn!(
-                    actor = %actor_name,
-                    operation = %operation,
+                    actor = %LogText(&actor_name),
+                    operation = %LogText(&operation),
                     "Handler not found"
                 );
                 return Err(Error::Worker(crate::error::WorkerError::HandlerNotFound {
@@ -257,9 +258,9 @@ impl ActorExecutor {
         };
 
         info!(
-            actor = %actor_name,
-            key = %key,
-            operation = %operation,
+            actor = %LogText(&actor_name),
+            key = %LogText(&key),
+            operation = %LogText(&operation),
             "Invoking actor handler"
         );
 
@@ -279,9 +280,9 @@ impl ActorExecutor {
         match outcome {
             Ok(result) => {
                 info!(
-                    actor = %actor_name,
-                    key = %key,
-                    operation = %operation,
+                    actor = %LogText(&actor_name),
+                    key = %LogText(&key),
+                    operation = %LogText(&operation),
                     result_size = result.len(),
                     "Actor handler executed successfully"
                 );
@@ -290,10 +291,10 @@ impl ActorExecutor {
             }
             Err(e) => {
                 error!(
-                    actor = %actor_name,
-                    key = %key,
-                    operation = %operation,
-                    error = %e,
+                    actor = %LogText(&actor_name),
+                    key = %LogText(&key),
+                    operation = %LogText(&operation),
+                    error = %LogText(&e),
                     "Actor handler execution failed"
                 );
                 metrics::counter!(actors::OPERATIONS_FAILED_TOTAL, &labels).increment(1);

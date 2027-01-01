@@ -1,5 +1,6 @@
 //! Execution runtime: runs workflow and task handlers on work polled by sdk-core.
 
+use crate::log_text::LogText;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -251,7 +252,7 @@ impl ExecutionRuntime {
                 };
                 let Some(handler) = handler else {
                     tracing::error!(
-                        workflow_type = %execution.workflow_type,
+                        workflow_type = %LogText(&execution.workflow_type),
                         "No handler registered for workflow type"
                     );
                     return Ok((
@@ -345,7 +346,7 @@ impl ExecutionRuntime {
             Err(Error::Workflow(crate::error::WorkflowError::Canceled))
                 if ctx.is_cancel_requested() =>
             {
-                tracing::info!(workflow_id = %workflow_id, "Workflow ended as cancelled");
+                tracing::info!(workflow_id = %LogText(&workflow_id), "Workflow ended as cancelled");
                 self.handle_workflow_completion(
                     Ending::Cancelled,
                     ctx,
@@ -359,8 +360,8 @@ impl ExecutionRuntime {
                 pending_operations,
             })) => {
                 tracing::info!(
-                    workflow_id = %workflow_id,
-                    reason = %reason,
+                    workflow_id = %LogText(&workflow_id),
+                    reason = %LogText(&reason),
                     pending_count = pending_operations.len(),
                     "Workflow suspended"
                 );
@@ -552,10 +553,10 @@ impl ExecutionRuntime {
                 // was meant to stop.
                 if log_failure && !cancelled.is_cancelled() {
                     tracing::warn!(
-                        task = %assignment.task_type,
-                        task_id = %assignment.task_id,
+                        task = %LogText(&assignment.task_type),
+                        task_id = %LogText(&assignment.task_id),
                         attempt,
-                        error = %failure.message,
+                        error = %LogText(&failure.message),
                         "task failed"
                     );
                 }
@@ -586,8 +587,8 @@ impl ExecutionRuntime {
     ) -> orcher_sdk_core::Result<Vec<u8>> {
         self.tasks_executed.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
-            task_id = %ctx.task_id(),
-            task_type = %task_type,
+            task_id = %LogText(ctx.task_id()),
+            task_type = %LogText(task_type),
             "Executing task in sdk-rust runtime"
         );
 

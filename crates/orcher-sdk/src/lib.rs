@@ -96,6 +96,7 @@ pub mod encryption;
 pub mod environment;
 pub mod error;
 pub mod interceptor;
+mod log_text;
 pub mod payload;
 pub mod stream;
 pub mod task;

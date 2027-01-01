@@ -54,6 +54,7 @@ pub mod registry;
 #[cfg(not(feature = "auto-register"))]
 mod registry;
 
+use crate::log_text::LogText;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -980,10 +981,10 @@ async fn run_actor_operation(
     operation: &ActorOperation,
 ) -> actor_result::Result {
     tracing::info!(
-        actor = %operation.actor_name,
-        key = %operation.key,
-        operation = %operation.operation,
-        operation_id = %operation.operation_id,
+        actor = %LogText(&operation.actor_name),
+        key = %LogText(&operation.key),
+        operation = %LogText(&operation.operation),
+        operation_id = %LogText(&operation.operation_id),
         shared = operation.mode == ActorMode::Shared as i32,
         "Executing actor operation"
     );

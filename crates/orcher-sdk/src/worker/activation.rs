@@ -10,6 +10,7 @@
 //! that fails answers its failure with the same calls, made before it
 //! failed.
 
+use crate::log_text::LogText;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -210,7 +211,7 @@ pub(crate) fn load(activation: RunActivation, namespace: &str) -> Result<Loaded,
         .map(millis)
         .unwrap_or_else(|| {
             tracing::warn!(
-                workflow_id = %run.workflow_id,
+                workflow_id = %LogText(&run.workflow_id),
                 "The activation records no start time; workflow time starts now"
             );
             std::time::SystemTime::now()
