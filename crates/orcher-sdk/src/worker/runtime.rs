@@ -144,7 +144,7 @@ impl ExecutionRuntime {
         handler: WorkflowHandlerFn,
     ) {
         let workflow_type = workflow_type.into();
-        tracing::info!(workflow_type = %workflow_type, "Registering workflow handler in runtime");
+        tracing::info!(workflow_type = %LogText(&workflow_type), "Registering workflow handler in runtime");
         self.workflow_handlers
             .write()
             .await
@@ -158,7 +158,7 @@ impl ExecutionRuntime {
         handler: TaskHandlerFn,
     ) {
         let task_type = task_type.into();
-        tracing::info!(task_type = %task_type, "Registering task handler in runtime");
+        tracing::info!(task_type = %LogText(&task_type), "Registering task handler in runtime");
         self.task_handlers.write().await.insert(task_type, handler);
     }
 
@@ -373,7 +373,7 @@ impl ExecutionRuntime {
                 );
             }
             Err(e) => {
-                tracing::error!(error = %e, "Workflow handler failed");
+                tracing::error!(error = %LogText(&e), "Workflow handler failed");
                 self.workflows_failed.fetch_add(1, Ordering::Relaxed);
                 // The calls the code made before it failed go with the
                 // failure, for sdk-core to check against history; they are
@@ -814,7 +814,7 @@ fn closure_result_commands(ctx: &WorkflowContext, task_queue: &str) -> Vec<Comma
     let mut closure_commands = match extract_closure_commands(ctx) {
         Ok(cmds) => cmds,
         Err(e) => {
-            tracing::warn!(error = %e, "Failed to extract closure commands");
+            tracing::warn!(error = %LogText(&e), "Failed to extract closure commands");
             return Vec::new();
         }
     };

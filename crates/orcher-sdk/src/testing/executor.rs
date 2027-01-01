@@ -2,6 +2,7 @@
 //! mocks, without an Orcher server.
 
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 use crate::testing::mocks::MockRegistry;
 use crate::workflow::{WorkflowCommand, WorkflowContext, WorkflowExecution};
 use serde::{de::DeserializeOwned, Serialize};
@@ -251,8 +252,8 @@ impl TestWorkflowExecutor {
 
         if self.verbose {
             tracing::info!(
-                workflow_id = %execution.workflow_id,
-                workflow_type = %execution.workflow_type,
+                workflow_id = %LogText(&execution.workflow_id),
+                workflow_type = %LogText(&execution.workflow_type),
                 "Starting workflow execution in test mode"
             );
         }
@@ -265,7 +266,7 @@ impl TestWorkflowExecutor {
 
             if self.verbose {
                 tracing::debug!(
-                    workflow_id = %execution.workflow_id,
+                    workflow_id = %LogText(&execution.workflow_id),
                     step,
                     journal_entries = journal.len(),
                     "Executing workflow step"
@@ -279,7 +280,7 @@ impl TestWorkflowExecutor {
                         self.elapsed = Duration::from_millis((now_ms - start_ms).max(0) as u64);
                         if self.verbose {
                             tracing::info!(
-                                workflow_id = %execution.workflow_id,
+                                workflow_id = %LogText(&execution.workflow_id),
                                 steps = step,
                                 "Workflow completed successfully"
                             );
@@ -291,8 +292,8 @@ impl TestWorkflowExecutor {
                         self.elapsed = Duration::from_millis((now_ms - start_ms).max(0) as u64);
                         if self.verbose {
                             tracing::error!(
-                                workflow_id = %execution.workflow_id,
-                                error = %e,
+                                workflow_id = %LogText(&execution.workflow_id),
+                                error = %LogText(&e),
                                 step,
                                 "Workflow execution failed"
                             );

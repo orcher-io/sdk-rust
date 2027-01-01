@@ -51,7 +51,7 @@ impl InterceptorHook for LoggingInterceptor {
 
     fn before_execution(&self, ctx: &InterceptorContext) {
         tracing::info!(
-            operation = %ctx.operation_type,
+            operation = %LogText(&ctx.operation_type),
             id = %LogText(&ctx.operation_id),
             run = %LogText(run_id(ctx)),
             name = %LogText(&ctx.operation_name),
@@ -68,24 +68,24 @@ impl InterceptorHook for LoggingInterceptor {
             _ => "Execution completed",
         };
         tracing::info!(
-            operation = %ctx.operation_type,
+            operation = %LogText(&ctx.operation_type),
             id = %LogText(&ctx.operation_id),
             run = %LogText(run_id(ctx)),
             name = %LogText(&ctx.operation_name),
             attempt = ctx.attempt,
-            duration = %seconds(duration_ms),
+            duration = %LogText(&seconds(duration_ms)),
             "{message}"
         );
     }
 
     fn on_error(&self, ctx: &InterceptorContext, error: &str, duration_ms: u64) {
         tracing::error!(
-            operation = %ctx.operation_type,
+            operation = %LogText(&ctx.operation_type),
             id = %LogText(&ctx.operation_id),
             run = %LogText(run_id(ctx)),
             name = %LogText(&ctx.operation_name),
             attempt = ctx.attempt,
-            duration = %seconds(duration_ms),
+            duration = %LogText(&seconds(duration_ms)),
             error = %LogText(error),
             "Execution failed"
         );

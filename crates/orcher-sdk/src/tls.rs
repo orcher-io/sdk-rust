@@ -2,6 +2,7 @@
 //! connection: the client's, the worker's drivers' and the actor calls'.
 
 use crate::client::ClientTlsConfig;
+use crate::log_text::LogText;
 
 /// Whether `url` uses the `https` scheme.
 pub(crate) fn is_https(url: &str) -> bool {
@@ -41,7 +42,7 @@ pub(crate) fn validate(url: &str, tls: Option<&ClientTlsConfig>) -> Result<(), S
     }
     if !is_https(url) {
         tracing::warn!(
-            server_url = %url,
+            server_url = %LogText(&url),
             "TLS settings are ignored for a non-https:// address; the connection is plaintext. Use https:// to enable TLS"
         );
     }

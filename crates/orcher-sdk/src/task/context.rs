@@ -1,6 +1,7 @@
 //! The context passed to a task while it runs.
 
 use crate::error::{Error, Result};
+use crate::log_text::LogText;
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -120,7 +121,7 @@ fn heartbeat_through(
         ..Default::default()
     };
     let failed = |message: String| {
-        tracing::error!("{message}");
+        tracing::error!("{}", LogText(&message));
         Error::Task(crate::error::TaskError::HeartbeatFailed(message))
     };
     let answer = host
@@ -331,15 +332,15 @@ impl TaskContext {
             })?;
 
             tracing::debug!(
-                task_id = %self.task_id,
-                workflow_id = %self.workflow_id,
+                task_id = %LogText(&self.task_id),
+                workflow_id = %LogText(&self.workflow_id),
                 has_details = has_details,
                 "Heartbeat sent"
             );
         } else {
             // No consumer (for example in tests): the heartbeat is dropped.
             tracing::trace!(
-                task_id = %self.task_id,
+                task_id = %LogText(&self.task_id),
                 "Heartbeat called but no channel configured (testing mode)"
             );
         }

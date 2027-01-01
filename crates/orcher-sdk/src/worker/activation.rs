@@ -139,7 +139,7 @@ impl ExecutionRuntime {
                 ctx.reached_so_far(),
             );
             if let Err(e) = host.checkpoint_activation(&so_far.encode_to_vec()) {
-                tracing::debug!(error = %e, "The calls made so far were not handed over");
+                tracing::debug!(error = %LogText(&e), "The calls made so far were not handed over");
             }
         });
         self.run_activation_with(activation, Some(hook)).await
@@ -188,7 +188,7 @@ pub(crate) fn decode_activation(bytes: &[u8]) -> Result<RunActivation, String> {
     RunActivation::decode(bytes).map_err(|e| {
         let message =
             format!("the worker host handed over bytes that are not a RunActivation: {e}");
-        tracing::error!(error = %e, "{message}");
+        tracing::error!(error = %LogText(&e), "{}", LogText(&message));
         message
     })
 }

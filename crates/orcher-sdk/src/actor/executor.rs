@@ -176,7 +176,7 @@ impl ActorExecutor {
         let mut definition_count = 0;
         for actor_def in inventory::iter::<ActorDefinition> {
             debug!(
-                actor = %actor_def.actor_name,
+                actor = %LogText(&actor_def.actor_name),
                 operations = actor_def.operations.len(),
                 "Discovered actor definition from inventory"
             );

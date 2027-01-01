@@ -1115,7 +1115,7 @@ impl From<serde_json::Error> for Error {
             // the value's type, not its contents ("key must be a string").
             // Reading a `serde_json::Value` lands here too, so the message
             // is still left out.
-            tracing::debug!(target: "orcher_sdk::payload", error = %err, "JSON error");
+            tracing::debug!(target: "orcher_sdk::payload", error = %crate::log_text::LogText(&err), "JSON error");
             return Error::Serialization(
                 "a value can't be written as JSON, or doesn't fit the type it is read as".into(),
             );

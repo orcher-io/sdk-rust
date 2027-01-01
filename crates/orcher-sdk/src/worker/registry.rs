@@ -48,6 +48,7 @@
 //! assert!(registry.has_workflow("my_workflow"));
 //! ```
 
+use crate::log_text::LogText;
 use std::collections::HashMap;
 #[cfg(feature = "auto-register")]
 use std::sync::RwLock;
@@ -290,7 +291,7 @@ impl Registry {
     /// ```
     pub fn register_workflow(&mut self, name: impl Into<String>, handler: WorkflowHandler) {
         let name = name.into();
-        tracing::debug!(workflow = %name, "Registering workflow handler");
+        tracing::debug!(workflow = %LogText(&name), "Registering workflow handler");
         self.workflows.insert(name, handler);
     }
 
@@ -311,7 +312,7 @@ impl Registry {
     /// ```
     pub fn register_task(&mut self, name: impl Into<String>, handler: TaskHandler) {
         let name = name.into();
-        tracing::debug!(task = %name, "Registering task handler");
+        tracing::debug!(task = %LogText(&name), "Registering task handler");
         self.tasks.insert(name, handler);
     }
 
@@ -348,7 +349,7 @@ impl Registry {
     /// Registers an update handler under `name`, replacing any previous one.
     pub fn register_update(&mut self, name: impl Into<String>, handler: UpdateHandler) {
         let name = name.into();
-        tracing::debug!(update = %name, "Registering update handler");
+        tracing::debug!(update = %LogText(&name), "Registering update handler");
         self.updates.insert(name, handler);
     }
 

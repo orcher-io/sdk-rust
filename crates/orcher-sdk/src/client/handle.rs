@@ -1,6 +1,7 @@
 //! Handle to a single workflow execution.
 
 use crate::error::{ClientError, Error, ErrorCode, Result};
+use crate::log_text::LogText;
 use orcher_sdk_core::client::WorkflowClient as CoreClient;
 use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
@@ -129,7 +130,7 @@ impl WorkflowHandle {
         let run_id = self.run_id.clone();
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
+            workflow_id = %LogText(&self.workflow_id),
             run_id = ?run_id,
             "Waiting for workflow result"
         );
@@ -148,7 +149,7 @@ impl WorkflowHandle {
         })?;
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
+            workflow_id = %LogText(&self.workflow_id),
             run_id = ?run_id,
             "Workflow completed successfully"
         );
@@ -205,7 +206,7 @@ impl WorkflowHandle {
     /// ```
     pub async fn cancel_with_options(&self, options: CancelOptions) -> Result<()> {
         tracing::info!(
-            workflow_id = %self.workflow_id,
+            workflow_id = %LogText(&self.workflow_id),
             cleanup_timeout = ?options.cleanup_timeout,
             "Canceling workflow"
         );
@@ -217,7 +218,7 @@ impl WorkflowHandle {
             .map_err(Error::from)?;
 
         tracing::info!(
-            workflow_id = %self.workflow_id,
+            workflow_id = %LogText(&self.workflow_id),
             "Workflow cancellation requested"
         );
 
@@ -230,8 +231,8 @@ impl WorkflowHandle {
     pub async fn terminate(&self, reason: impl Into<String>) -> Result<()> {
         let reason = reason.into();
         tracing::warn!(
-            workflow_id = %self.workflow_id,
-            reason = %reason,
+            workflow_id = %LogText(&self.workflow_id),
+            reason = %LogText(&reason),
             "Terminating workflow"
         );
 
@@ -242,7 +243,7 @@ impl WorkflowHandle {
             .map_err(Error::from)?;
 
         tracing::warn!(
-            workflow_id = %self.workflow_id,
+            workflow_id = %LogText(&self.workflow_id),
             "Workflow terminated"
         );
 
@@ -260,9 +261,9 @@ impl WorkflowHandle {
     pub async fn reset(&self, target_event_id: i64, reason: impl Into<String>) -> Result<String> {
         let reason = reason.into();
         tracing::info!(
-            workflow_id = %self.workflow_id,
+            workflow_id = %LogText(&self.workflow_id),
             target_event_id = target_event_id,
-            reason = %reason,
+            reason = %LogText(&reason),
             "Resetting workflow"
         );
 
@@ -278,8 +279,8 @@ impl WorkflowHandle {
             .map_err(Error::from)?;
 
         tracing::info!(
-            workflow_id = %self.workflow_id,
-            new_execution_id = %response,
+            workflow_id = %LogText(&self.workflow_id),
+            new_execution_id = %LogText(&response),
             "Workflow reset successfully"
         );
 
@@ -320,8 +321,8 @@ impl WorkflowHandle {
         let event = event.into();
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
-            event = %event,
+            workflow_id = %LogText(&self.workflow_id),
+            event = %LogText(&event),
             "Sending event to workflow"
         );
 
@@ -335,8 +336,8 @@ impl WorkflowHandle {
         .await?;
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
-            event = %event,
+            workflow_id = %LogText(&self.workflow_id),
+            event = %LogText(&event),
             "Event sent successfully"
         );
 
@@ -376,8 +377,8 @@ impl WorkflowHandle {
         let query = query.into();
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
-            query = %query,
+            workflow_id = %LogText(&self.workflow_id),
+            query = %LogText(&query),
             "Querying workflow"
         );
 
@@ -391,8 +392,8 @@ impl WorkflowHandle {
         .await?;
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
-            query = %query,
+            workflow_id = %LogText(&self.workflow_id),
+            query = %LogText(&query),
             "Query completed successfully"
         );
 
@@ -407,7 +408,7 @@ impl WorkflowHandle {
     /// without waiting for completion.
     pub async fn describe(&self) -> Result<orcher_sdk_core::WorkflowExecutionDescription> {
         tracing::debug!(
-            workflow_id = %self.workflow_id,
+            workflow_id = %LogText(&self.workflow_id),
             "Describing workflow"
         );
 
@@ -418,7 +419,7 @@ impl WorkflowHandle {
             .map_err(Error::from)?;
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
+            workflow_id = %LogText(&self.workflow_id),
             status = ?description.status,
             "Workflow described successfully"
         );
@@ -491,8 +492,8 @@ impl WorkflowHandle {
         }
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
-            update_name = %update_name,
+            workflow_id = %LogText(&self.workflow_id),
+            update_name = %LogText(&update_name),
             update_id = ?options.update_id,
             "Updating workflow"
         );
@@ -510,8 +511,8 @@ impl WorkflowHandle {
             .map_err(Error::from)?;
 
         tracing::debug!(
-            workflow_id = %self.workflow_id,
-            update_name = %update_name,
+            workflow_id = %LogText(&self.workflow_id),
+            update_name = %LogText(&update_name),
             "Update completed successfully"
         );
 
