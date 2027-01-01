@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Time helpers for workflow code, obtained from `ctx.time()`.
 ///
@@ -33,7 +33,6 @@ use std::time::Duration;
 ///
 /// // Time since the workflow started, on the same clock.
 /// let elapsed = ctx.time().elapsed();
-/// let elapsed_secs = ctx.time().elapsed_secs();
 /// # }
 /// ```
 ///
@@ -68,19 +67,21 @@ pub struct WorkflowTime {
 }
 
 impl WorkflowTime {
-    /// Creates a clock for a workflow that started at `started_at` (seconds since the
-    /// UNIX epoch). It reads `started_at` until moved.
+    /// Creates a clock for a workflow that started at `started_at`. It reads
+    /// `started_at` until moved.
     ///
     /// # Examples
     ///
     /// ```rust
     /// use orcher_sdk::workflow::WorkflowTime;
+    /// use std::time::{Duration, UNIX_EPOCH};
     ///
-    /// let time = WorkflowTime::new(1704067200);
-    /// assert_eq!(time.now(), 1704067200);
+    /// let start = UNIX_EPOCH + Duration::from_secs(1704067200);
+    /// let time = WorkflowTime::new(start);
+    /// assert_eq!(time.now(), start);
     /// ```
-    pub fn new(started_at: i64) -> Self {
-        Self::from_millis(started_at.saturating_mul(1000))
+    pub fn new(started_at: SystemTime) -> Self {
+        Self::from_millis(millis_since_epoch(started_at))
     }
 
     /// A clock starting at `started_at_ms`, in milliseconds since the UNIX epoch.
@@ -101,30 +102,19 @@ impl WorkflowTime {
         self.now_ms.load(Ordering::SeqCst)
     }
 
-    /// Returns the workflow's current time, in seconds since the UNIX epoch.
-    ///
-    /// That is when the engine journaled the latest thing the workflow has waited for and
-    /// received, or its start before it has received anything. It does not change while
-    /// the workflow code runs between two such points.
+    /// Returns the workflow's current time, to the millisecond, as the
+    /// journal says.
     ///
     /// # Examples
-    ///
-    /// ```rust
-    /// use orcher_sdk::workflow::WorkflowTime;
-    ///
-    /// let time = WorkflowTime::new(1704067200);
-    ///
-    /// assert_eq!(time.now(), 1704067200);
-    /// assert_eq!(time.now(), 1704067200); // Unchanged on later calls.
-    /// ```
     ///
     /// Stamping a record:
     ///
     /// ```rust
     /// # use orcher_sdk::prelude::*;
     /// # use serde::{Serialize, Deserialize};
+    /// # use std::time::SystemTime;
     /// # #[derive(Serialize, Deserialize)]
-    /// # struct Order { order_id: String, created_at: i64 }
+    /// # struct Order { order_id: String, created_at: SystemTime }
     /// # async fn example(ctx: &WorkflowContext) -> Result<Order> {
     /// let order = Order {
     ///     order_id: format!("ORD-{}", ctx.random().uuid()),
@@ -133,24 +123,25 @@ impl WorkflowTime {
     /// # Ok(order)
     /// # }
     /// ```
-    pub fn now(&self) -> i64 {
-        self.now_millis().div_euclid(1000)
+    pub fn now(&self) -> SystemTime {
+        system_time(self.now_millis())
     }
 
-    /// Returns the workflow start time, in seconds since the UNIX epoch. Unlike
-    /// [`now`](Self::now), it never moves.
+    /// Returns when the workflow started. Unlike [`now`](Self::now), it
+    /// never moves.
     ///
     /// # Examples
     ///
     /// ```rust
     /// use orcher_sdk::workflow::WorkflowTime;
+    /// use std::time::{Duration, UNIX_EPOCH};
     ///
-    /// let time = WorkflowTime::new(1704067200);
+    /// let time = WorkflowTime::new(UNIX_EPOCH + Duration::from_secs(1704067200));
     ///
     /// assert_eq!(time.started_at(), time.now());
     /// ```
-    pub fn started_at(&self) -> i64 {
-        self.started_at_ms.div_euclid(1000)
+    pub fn started_at(&self) -> SystemTime {
+        system_time(self.started_at_ms)
     }
 
     /// Returns the time from the workflow's start to [`now`](Self::now).
@@ -163,9 +154,9 @@ impl WorkflowTime {
     ///
     /// ```rust
     /// use orcher_sdk::workflow::WorkflowTime;
-    /// use std::time::Duration;
+    /// use std::time::{Duration, UNIX_EPOCH};
     ///
-    /// let time = WorkflowTime::new(1704067200);
+    /// let time = WorkflowTime::new(UNIX_EPOCH + Duration::from_secs(1704067200));
     ///
     /// // Nothing has been received yet.
     /// assert_eq!(time.elapsed(), Duration::ZERO);
@@ -189,60 +180,24 @@ impl WorkflowTime {
         let elapsed_ms = self.now_millis().saturating_sub(self.started_at_ms);
         Duration::from_millis(elapsed_ms.max(0) as u64)
     }
+}
 
-    /// Returns [`elapsed`](Self::elapsed) in whole seconds.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use orcher_sdk::workflow::WorkflowTime;
-    ///
-    /// let time = WorkflowTime::new(1704067200);
-    /// assert_eq!(time.elapsed_secs(), 0);
-    /// ```
-    ///
-    /// Logging a long-running workflow:
-    ///
-    /// ```rust
-    /// # use orcher_sdk::prelude::*;
-    /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
-    /// if ctx.time().elapsed_secs() > 3600 {
-    ///     tracing::warn!("Workflow has been running for over an hour");
-    /// }
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn elapsed_secs(&self) -> u64 {
-        self.elapsed().as_secs()
+/// `at`, in milliseconds since the UNIX epoch; negative before it.
+fn millis_since_epoch(at: SystemTime) -> i64 {
+    match at.duration_since(UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
+        Err(before) => i64::try_from(before.duration().as_millis())
+            .map(|ms| -ms)
+            .unwrap_or(i64::MIN),
     }
+}
 
-    /// Returns [`elapsed`](Self::elapsed) in milliseconds.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use orcher_sdk::workflow::WorkflowTime;
-    ///
-    /// let time = WorkflowTime::new(1704067200);
-    /// assert_eq!(time.elapsed_millis(), 0);
-    /// ```
-    ///
-    /// Timing a task, from its scheduling point to its journaled result:
-    ///
-    /// ```rust
-    /// # use orcher_sdk::prelude::*;
-    /// # async fn example(ctx: &WorkflowContext) -> Result<()> {
-    /// let start_ms = ctx.time().elapsed_millis();
-    ///
-    /// let _: String = ctx.execute_task("heavy_operation", "input").await?;
-    ///
-    /// let end_ms = ctx.time().elapsed_millis();
-    /// tracing::info!("Operation took {}ms", end_ms - start_ms);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn elapsed_millis(&self) -> u128 {
-        self.elapsed().as_millis()
+/// The moment `ms` milliseconds after the UNIX epoch; before it when negative.
+fn system_time(ms: i64) -> SystemTime {
+    if ms >= 0 {
+        UNIX_EPOCH + Duration::from_millis(ms as u64)
+    } else {
+        UNIX_EPOCH - Duration::from_millis(ms.unsigned_abs())
     }
 }
 
@@ -250,62 +205,65 @@ impl WorkflowTime {
 mod tests {
     use super::*;
 
-    const START: i64 = 1_704_067_200; // 2024-01-01 00:00:00 UTC
+    const START_SECS: u64 = 1_704_067_200; // 2024-01-01 00:00:00 UTC
+    const START_MS: i64 = START_SECS as i64 * 1000;
+
+    fn start() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(START_SECS)
+    }
 
     #[test]
     fn a_new_clock_reads_its_start() {
-        let time = WorkflowTime::new(START);
-        assert_eq!(time.now(), START);
-        assert_eq!(time.started_at(), START);
+        let time = WorkflowTime::new(start());
+        assert_eq!(time.now(), start());
+        assert_eq!(time.started_at(), start());
         assert_eq!(time.elapsed(), Duration::ZERO);
     }
 
     #[test]
     fn the_clock_does_not_follow_the_wall_clock() {
-        let time = WorkflowTime::new(START);
+        let time = WorkflowTime::new(start());
         std::thread::sleep(Duration::from_millis(1_100));
-        assert_eq!(time.now(), START);
+        assert_eq!(time.now(), start());
         assert_eq!(time.elapsed(), Duration::ZERO);
     }
 
     #[test]
-    fn advancing_moves_now_and_elapsed_but_not_the_start() {
-        let time = WorkflowTime::new(START);
-        time.advance_to((START + 90) * 1000 + 250);
-        assert_eq!(time.now(), START + 90);
-        assert_eq!(time.started_at(), START);
+    fn advancing_moves_now_and_elapsed_but_not_the_start_to_the_millisecond() {
+        let time = WorkflowTime::new(start());
+        time.advance_to(START_MS + 90_250);
+        assert_eq!(time.now(), start() + Duration::from_millis(90_250));
+        assert_eq!(time.started_at(), start());
         assert_eq!(time.elapsed(), Duration::from_millis(90_250));
-        assert_eq!(time.elapsed_secs(), 90);
-        assert_eq!(time.elapsed_millis(), 90_250);
     }
 
     #[test]
     fn the_clock_never_moves_back() {
-        let time = WorkflowTime::new(START);
-        time.advance_to((START + 60) * 1000);
-        time.advance_to((START + 10) * 1000);
-        time.advance_to((START - 10) * 1000);
-        assert_eq!(time.now(), START + 60);
+        let time = WorkflowTime::new(start());
+        time.advance_to(START_MS + 60_000);
+        time.advance_to(START_MS + 10_000);
+        time.advance_to(START_MS - 10_000);
+        assert_eq!(time.now(), start() + Duration::from_secs(60));
     }
 
     #[test]
     fn clones_share_one_clock() {
-        let time = WorkflowTime::new(START);
+        let time = WorkflowTime::new(start());
         let clone = time.clone();
-        time.advance_to((START + 5) * 1000);
-        assert_eq!(clone.now(), START + 5);
+        time.advance_to(START_MS + 5_000);
+        assert_eq!(clone.now(), start() + Duration::from_secs(5));
     }
 
     #[test]
-    fn times_before_the_epoch_round_down() {
+    fn times_before_the_epoch_are_kept() {
         let time = WorkflowTime::from_millis(-1_500);
-        assert_eq!(time.now(), -2);
-        assert_eq!(time.started_at(), -2);
+        assert_eq!(time.now(), UNIX_EPOCH - Duration::from_millis(1_500));
+        assert_eq!(WorkflowTime::new(time.now()).started_at(), time.now());
     }
 
     #[test]
     fn debug_names_the_start() {
-        let debug = format!("{:?}", WorkflowTime::new(START));
+        let debug = format!("{:?}", WorkflowTime::new(start()));
         assert!(debug.contains("WorkflowTime"));
         assert!(debug.contains("started_at"));
     }

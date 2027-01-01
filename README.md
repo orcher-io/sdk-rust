@@ -281,7 +281,7 @@ the run, so both give the same answer every time the workflow is replayed:
 async fn invoice(ctx: WorkflowContext, customer: String) -> Result<String> {
     let number = ctx.random().uuid();
     let issued_at = ctx.time().now();
-    Ok(format!("invoice {number} for {customer}, issued at {issued_at}"))
+    Ok(format!("invoice {number} for {customer}, issued at {issued_at:?}"))
 }
 ```
 
