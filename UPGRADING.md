@@ -15,7 +15,7 @@ what to use in place of anything deprecated.
 
 ## Unreleased
 
-With engine ENGINE_VERSION and later, a workflow id starts only once. This
+With engine 0.9.0 and later, a workflow id starts only once. This
 comes with the engine, not with this SDK: a start that sets no
 `id_reuse_policy` and uses an id an earlier run carried is refused with
 `ClientError::WorkflowAlreadyExists`, naming the earlier run, however that run
