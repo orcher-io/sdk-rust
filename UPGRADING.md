@@ -15,6 +15,19 @@ what to use in place of anything deprecated.
 
 ## Unreleased
 
+With engine ENGINE_VERSION and later, a workflow id starts only once. This
+comes with the engine, not with this SDK: a start that sets no
+`id_reuse_policy` and uses an id an earlier run carried is refused with
+`ClientError::WorkflowAlreadyExists`, naming the earlier run, however that run
+ended. Before, a closed id started again and ran the whole workflow a second
+time. To go on with the earlier run, take a handle on the id. To run an id
+again, say so on the start:
+`.with_id_reuse_policy(WorkflowIdReusePolicy::AllowDuplicate)`, or
+`AllowDuplicateFailedOnly` to start again only if the earlier run did not
+complete, or `TerminateIfRunning` to end an open run and start. Older engines
+know all these policies, so you can set them before you upgrade the engine.
+Starts without a workflow id, schedules and child workflows are not affected.
+
 A client or worker given no server URL, namespace or API key now reads
 `ORCHER_SERVER_URL`, `ORCHER_NAMESPACE` and `ORCHER_API_KEY`, before falling
 back to `http://localhost:50051`, `"default"` and no key. A value set in code

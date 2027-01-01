@@ -450,7 +450,9 @@ pub struct StartWorkflowOptions {
     /// still open fails with [`ClientError::WorkflowAlreadyExists`], naming
     /// that run, under every policy except
     /// [`WorkflowIdReusePolicy::TerminateIfRunning`]. `None` leaves the rest
-    /// to the server, which allows a new run once the previous one has closed.
+    /// to the server. Engine ENGINE_VERSION and later then start the id only
+    /// once, as under [`WorkflowIdReusePolicy::RejectDuplicate`]; older engines
+    /// allow a new run once the previous one has closed.
     ///
     /// [`ClientError::WorkflowAlreadyExists`]: crate::error::ClientError::WorkflowAlreadyExists
     pub id_reuse_policy: Option<WorkflowIdReusePolicy>,
