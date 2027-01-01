@@ -97,6 +97,9 @@ impl Instruments {
 /// completed, failed, cancelled or restarted_fresh; the last two are counted
 /// as neither completed nor failed. No metric carries a workflow ID.
 ///
+/// Rust workers don't run interceptors around actor operations yet, so the
+/// `orcher.worker.actor.operation.*` metrics stay empty until they do.
+///
 /// ```rust,ignore
 /// use orcher_sdk::interceptor::otel::MetricsInterceptor;
 ///
