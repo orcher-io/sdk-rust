@@ -6,7 +6,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{CancelOptions, EventOptions, QueryOptions};
+use super::{CancelOptions, EventOptions, QueryOptions, UpdateOptions};
 
 /// Handle to a workflow execution.
 ///
@@ -433,8 +433,44 @@ impl WorkflowHandle {
     /// Sends an update to the workflow and waits for its result.
     ///
     /// Unlike a query, an update may change workflow state; its result is
-    /// recorded in the journal.
+    /// recorded in the journal. Use [`WorkflowHandle::update_with_options`] to
+    /// name the update's id.
     pub async fn update<A, R>(&self, update_name: impl Into<String>, args: A) -> Result<R>
+    where
+        A: Serialize,
+        R: DeserializeOwned,
+    {
+        self.update_with_options(update_name, args, UpdateOptions::default())
+            .await
+    }
+
+    /// Sends an update with options, such as the id it is known by, and waits
+    /// for its result.
+    ///
+    /// A call under an id whose update is still waiting for its answer on the
+    /// engine joins that update, so a caller that retries after losing its
+    /// connection does not run the handler twice. See
+    /// [`UpdateOptions::update_id`] for when an id can run again.
+    ///
+    /// ```rust,no_run
+    /// # use orcher_sdk::client::{UpdateOptions, WorkflowHandle};
+    /// # async fn example(handle: WorkflowHandle) -> orcher_sdk::Result<()> {
+    /// let total: u64 = handle
+    ///     .update_with_options(
+    ///         "add_item",
+    ///         serde_json::json!({ "sku": "A-1", "quantity": 2 }),
+    ///         UpdateOptions::default().with_update_id("request-5f2c"),
+    ///     )
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn update_with_options<A, R>(
+        &self,
+        update_name: impl Into<String>,
+        args: A,
+        options: UpdateOptions,
+    ) -> Result<R>
     where
         A: Serialize,
         R: DeserializeOwned,
@@ -444,16 +480,18 @@ impl WorkflowHandle {
         tracing::debug!(
             workflow_id = %self.workflow_id,
             update_name = %update_name,
+            update_id = ?options.update_id,
             "Updating workflow"
         );
 
         let client = self.get_client();
         let result: R = client
-            .update_workflow(
+            .update_workflow_with(
                 &self.workflow_id,
                 self.run_id.clone(),
                 update_name.clone(),
                 args,
+                options.to_core(),
             )
             .await
             .map_err(Error::from)?;

@@ -622,9 +622,58 @@ impl CancelOptions {
     }
 }
 
+/// Options for sending an update.
+///
+/// Pass them to [`WorkflowHandle::update_with_options`](super::WorkflowHandle::update_with_options).
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct UpdateOptions {
+    /// The id the update is known by. `None` lets the SDK choose one for the
+    /// call; every attempt of the call is sent under it either way.
+    ///
+    /// A call under an id whose update is still waiting for its answer on the
+    /// engine joins that update instead of running it a second time. The
+    /// engine does not look up an update that was already answered, or whose
+    /// caller left: asking again under its id then can run the update again.
+    /// On engines before 0.8.0, only calls that reach the same engine join.
+    pub update_id: Option<String>,
+}
+
+impl UpdateOptions {
+    /// Send the update under `update_id`, for example an id your own request
+    /// carries, so that a retried call joins the update it already started.
+    pub fn with_update_id(mut self, update_id: impl Into<String>) -> Self {
+        self.update_id = Some(update_id.into());
+        self
+    }
+
+    /// The sdk-core options these translate to.
+    pub(crate) fn to_core(&self) -> orcher_sdk_core::client::UpdateWorkflowOpts {
+        let opts = orcher_sdk_core::client::UpdateWorkflowOpts::default();
+        match &self.update_id {
+            Some(id) => opts.with_update_id(id.clone()),
+            None => opts,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_lets_the_sdk_choose_its_id_by_default() {
+        assert_eq!(UpdateOptions::default().to_core().update_id, None);
+    }
+
+    #[test]
+    fn an_update_passes_its_id_to_sdk_core() {
+        let options = UpdateOptions::default().with_update_id("order-7-approval");
+        assert_eq!(
+            options.to_core().update_id.as_deref(),
+            Some("order-7-approval")
+        );
+    }
 
     #[test]
     fn a_cancellation_sets_no_cleanup_limit_by_default() {

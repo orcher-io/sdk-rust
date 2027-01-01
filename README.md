@@ -176,6 +176,16 @@ handle
     .await?;
 ```
 
+An update can carry an id of your choosing, such as the id of the request that asked for it. A second call under the same id joins the update while it still waits for its answer, so a retry does not run the handler twice. Once the update is answered, asking again under the id can run it again:
+
+```rust
+use orcher_sdk::client::UpdateOptions;
+
+let total: u64 = handle
+    .update_with_options("add_item", item, UpdateOptions::default().with_update_id(request_id))
+    .await?;
+```
+
 </details>
 
 <details>

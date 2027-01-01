@@ -47,7 +47,7 @@ pub use client::{Client, DataConverterType};
 pub use handle::WorkflowHandle;
 pub use options::{
     CancelOptions, ClientConfig, ClientTlsConfig, EventOptions, QueryOptions, StartWorkflowOptions,
-    WorkflowIdReusePolicy,
+    UpdateOptions, WorkflowIdReusePolicy,
 };
 
 #[cfg(test)]

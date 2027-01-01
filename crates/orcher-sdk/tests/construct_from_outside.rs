@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use orcher_sdk::client::{
     CancelOptions, ClientConfig, ClientTlsConfig, EventOptions, QueryOptions, StartWorkflowOptions,
-    WorkflowIdReusePolicy,
+    UpdateOptions, WorkflowIdReusePolicy,
 };
 use orcher_sdk::error::{ClientError, TaskError, WorkerError, WorkflowError};
 use orcher_sdk::task::{JitterStrategy, RetryPolicy, TaskExecutionOptions};
@@ -49,6 +49,8 @@ fn client_options_build_with_their_methods() {
     assert_eq!(event.timeout, Some(Duration::from_secs(2)));
     let cancel = CancelOptions::default().with_cleanup_timeout(Duration::from_secs(3));
     assert_eq!(cancel.cleanup_timeout, Some(Duration::from_secs(3)));
+    let update = UpdateOptions::default().with_update_id("request-1");
+    assert_eq!(update.update_id.as_deref(), Some("request-1"));
 }
 
 #[test]
