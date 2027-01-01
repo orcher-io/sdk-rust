@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.23.0](https://github.com/orcher-io/sdk-rust/compare/v0.22.0...v0.23.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* name task spans task.<name> with the attributes every Orcher SDK gives them ([#208](https://github.com/orcher-io/sdk-rust/issues/208))
+* read the workflow clock as a SystemTime, and drop its unit-named methods ([#207](https://github.com/orcher-io/sdk-rust/issues/207))
+* **client:** read the server URL, namespace and API key from the environment ([#201](https://github.com/orcher-io/sdk-rust/issues/201))
+
+### Features
+
+* **client:** name an update's id with update_with_options ([#210](https://github.com/orcher-io/sdk-rust/issues/210)) ([2d0ac74](https://github.com/orcher-io/sdk-rust/commit/2d0ac7468f7e302534d934157a16c634649a106d))
+* **client:** read the server URL, namespace and API key from the environment ([#201](https://github.com/orcher-io/sdk-rust/issues/201)) ([a54453c](https://github.com/orcher-io/sdk-rust/commit/a54453c9bc9b5bc145b1f92d05077d02a648221f))
+* **interceptors:** keep a handle to a worker's interceptor, and export its metrics to OpenTelemetry ([#205](https://github.com/orcher-io/sdk-rust/issues/205)) ([3c8454c](https://github.com/orcher-io/sdk-rust/commit/3c8454c8077dedfe6732fb9582fcd6e099238f4a))
+* name task spans task.&lt;name&gt; with the attributes every Orcher SDK gives them ([#208](https://github.com/orcher-io/sdk-rust/issues/208)) ([647753b](https://github.com/orcher-io/sdk-rust/commit/647753b6b75cebdac3b2d259e7abbb17d754f37c))
+* read the workflow clock as a SystemTime, and drop its unit-named methods ([#207](https://github.com/orcher-io/sdk-rust/issues/207)) ([3a26cf7](https://github.com/orcher-io/sdk-rust/commit/3a26cf734b60cf4f88ecf5a724644249b1069b16))
+* **saga:** give a step's compensation its own input ([#202](https://github.com/orcher-io/sdk-rust/issues/202)) ([bf6bff9](https://github.com/orcher-io/sdk-rust/commit/bf6bff932e90a2da2d96ec641dc7d24e36c1a1bf))
+
+
+### Bug Fixes
+
+* **worker:** report a task's own error as its message, not as the SDK's internal error ([#206](https://github.com/orcher-io/sdk-rust/issues/206)) ([98a8033](https://github.com/orcher-io/sdk-rust/commit/98a8033aadea3842fe4e944d52757f66bdd3c22f))
+
+
+### Documentation
+
+* **client:** say that a workflow id starts only once on newer engines ([#209](https://github.com/orcher-io/sdk-rust/issues/209)) ([9b828ad](https://github.com/orcher-io/sdk-rust/commit/9b828ad5a008a80a096aac80449e4defc28a9d71))
+
 ## [0.22.0](https://github.com/orcher-io/sdk-rust/compare/v0.21.1...v0.22.0) (2026-12-31)
 
 
