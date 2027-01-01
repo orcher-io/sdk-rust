@@ -8,17 +8,23 @@ use orcher_sdk_core::interceptor::{InterceptorContext, InterceptorHook};
 /// `orcher.workflow.id` and `orcher.workflow.run_id`, as in every Orcher SDK.
 ///
 /// With the `opentelemetry` feature, each workflow run is one trace, whose
-/// IDs come from its run ID ([`run_trace_ids`]) as in every Orcher SDK: the
-/// spans of its activations and tasks join it, and when the run ends a
-/// `workflow.<type>` span from the run's start to its end is sent through
-/// `opentelemetry::global`. See [`otel::RunIdGenerator`]. A workflow's
-/// activations get no span of their own.
+/// IDs come from its run ID ([`run_trace_ids`]) as in every Orcher SDK: its
+/// task spans join it, and when the run ends a `workflow.<type>` span from
+/// the run's start to its end is sent through `opentelemetry::global`. See
+/// [`otel::RunIdGenerator`].
 ///
-/// The span is open for the whole execution, so it has the execution's start
-/// and end, and spans and events from the workflow's or task's own code nest
-/// under it. It carries `error` when the execution fails. It works with
-/// any `tracing` subscriber; to export spans to Jaeger or an OpenTelemetry
-/// collector, use one with an OpenTelemetry layer (`tracing-opentelemetry`).
+/// A task's span is open for the whole attempt, so it has the attempt's start
+/// and end, and spans and events from the task's own code nest under it. It
+/// carries `error` when the attempt fails.
+///
+/// A workflow's activations get no span of their own, as in Go and
+/// TypeScript: a run can take many activations, and replays them. Spans that
+/// workflow code opens still join the run's trace, under `workflow.<type>`,
+/// with the `opentelemetry` feature; its events belong to no Orcher span.
+///
+/// It works with any `tracing` subscriber; to export spans to Jaeger or an
+/// OpenTelemetry collector, use one with an OpenTelemetry layer
+/// (`tracing-opentelemetry`).
 ///
 /// The worker opens the span when the interceptor is added with
 /// [`WorkerBuilder::interceptor`](crate::worker::WorkerBuilder::interceptor)
@@ -352,6 +358,12 @@ mod tests {
                 chain.after_execution(&task, 5);
             });
             drop(span);
+            // The workflow's own code opens a span: it joins the run's trace.
+            let span = chain.execution_span(&run);
+            tokio_test::block_on(chain.in_run_trace(&run, async {
+                drop(tracing::info_span!("reserve stock"));
+            }));
+            drop(span);
             run.metadata.insert("outcome".into(), "completed".into());
             let span = chain.execution_span(&run);
             span.in_scope(|| chain.after_execution(&run, 5_000));
@@ -362,6 +374,7 @@ mod tests {
         let (trace, span_id) = run_trace_ids("run-1");
         let (trace, span_id) = (TraceId::from_bytes(trace), SpanId::from_bytes(span_id));
         let spans = exporter.get_finished_spans().unwrap();
+        let own = spans.iter().find(|s| s.name == "reserve stock").unwrap();
         let workflow = spans.iter().find(|s| s.name == "workflow.order").unwrap();
         assert_eq!(workflow.span_context.trace_id(), trace);
         assert_eq!(workflow.span_context.span_id(), span_id);
@@ -374,8 +387,12 @@ mod tests {
 
         let executions: Vec<_> = spans
             .iter()
-            .filter(|s| s.name != "workflow.order")
+            .filter(|s| s.name != "workflow.order" && s.name != "reserve stock")
             .collect();
+        // The workflow code's own span is under the run's.
+        assert_eq!(own.span_context.trace_id(), trace);
+        assert_eq!(own.parent_span_id, span_id);
+
         // The task's span, under the run's; a workflow activation has none.
         assert_eq!(executions.len(), 1);
         let task = executions[0];

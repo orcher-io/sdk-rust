@@ -67,6 +67,35 @@ impl InterceptorChain {
         }
     }
 
+    /// Runs a workflow activation's code so that, with a
+    /// [`TracingInterceptor`] and the `opentelemetry` feature, the spans it
+    /// opens join the run's trace, under the run's `workflow.<type>` span.
+    /// The activation itself gets no span.
+    #[cfg(feature = "opentelemetry")]
+    pub(crate) fn in_run_trace<F: std::future::Future>(
+        &self,
+        ctx: &InterceptorContext,
+        work: F,
+    ) -> opentelemetry::context::WithContext<F> {
+        use opentelemetry::context::FutureExt;
+        let cx = match ctx.metadata.get("run_id").filter(|id| !id.is_empty()) {
+            Some(run_id) if self.spans => super::tracing_interceptor::otel::run_context(run_id),
+            _ => opentelemetry::Context::current(),
+        };
+        work.with_context(cx)
+    }
+
+    /// Runs a workflow activation's code; without the `opentelemetry`
+    /// feature there is no trace to join.
+    #[cfg(not(feature = "opentelemetry"))]
+    pub(crate) fn in_run_trace<F: std::future::Future>(
+        &self,
+        _ctx: &InterceptorContext,
+        work: F,
+    ) -> F {
+        work
+    }
+
     /// Whether a [`LoggingInterceptor`] logs each failed attempt.
     pub(crate) fn logs_failures(&self) -> bool {
         self.logs_failures

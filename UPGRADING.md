@@ -37,6 +37,20 @@ A worker whose code does not set `max_live_runs` now refuses to build when
 `ORCHER_MAX_LIVE_RUNS` is not a whole number of at least 0, naming the
 variable. Before, such a value meant 0 without a word.
 
+The `TracingInterceptor`'s spans now have the names and attributes of the
+other SDKs, so dashboards and queries built on the old ones need updating. A
+task attempt's span is exported as `task.<name>`, as before, but its
+attributes are now `orcher.task.name` (was `name`), `orcher.task.id` (was
+`id`), `orcher.task.attempt` (was `attempt`), `orcher.workflow.id` and
+`orcher.workflow.run_id`; `operation`, `task_queue` and `namespace` are gone.
+An actor operation's span is `actor.<name>`, with `orcher.actor.name` and
+`orcher.actor.key`. A workflow activation no longer gets a span, as in Go and
+TypeScript: the run keeps its one `workflow.<type>` span. Spans opened in
+workflow code still join the run's trace, now directly under
+`workflow.<type>`, and `tracing` events in workflow code are no longer inside
+an `orcher.execution` span, so a log line from workflow code no longer shows
+the span's fields. The span is still called `orcher.execution` in `tracing`.
+
 ## 0.21.1 and 0.22.0
 
 This release builds on sdk-core 0.30.1. A crate that also depends on
