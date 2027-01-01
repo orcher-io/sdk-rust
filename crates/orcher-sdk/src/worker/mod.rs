@@ -831,9 +831,11 @@ async fn run_workflows(
                 span.in_scope(|| interceptors.before_execution(&ictx));
             }
             let start = std::time::Instant::now();
-            let answer = runtime
-                .run_activation_reporting(activation, host.clone())
-                .instrument(span.clone())
+            let answer = interceptors
+                .in_run_trace(
+                    &ictx,
+                    runtime.run_activation_reporting(activation, host.clone()),
+                )
                 .await;
             if let Some(end) = run_hooks::run_end(&answer) {
                 let took = clocks.ended(&run.run_id).unwrap_or_else(|| start.elapsed());

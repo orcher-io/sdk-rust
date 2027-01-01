@@ -2,21 +2,29 @@
 
 use orcher_sdk_core::interceptor::{InterceptorContext, InterceptorHook};
 
-/// Wraps each workflow activation and task attempt the worker runs in an
-/// `orcher.execution` span, at the `INFO` level.
+/// Wraps each task attempt the worker runs in an `orcher.execution` span, at
+/// the `INFO` level, exported as `task.<name>` with the attributes
+/// `orcher.task.name`, `orcher.task.id`, `orcher.task.attempt`,
+/// `orcher.workflow.id` and `orcher.workflow.run_id`, as in every Orcher SDK.
 ///
 /// With the `opentelemetry` feature, each workflow run is one trace, whose
-/// IDs come from its run ID ([`run_trace_ids`]) as in every Orcher SDK: the
-/// spans of its activations and tasks join it, and when the run ends a
-/// `workflow.<type>` span from the run's start to its end is sent through
-/// `opentelemetry::global`. See [`otel::RunIdGenerator`].
+/// IDs come from its run ID ([`run_trace_ids`]) as in every Orcher SDK: its
+/// task spans join it, and when the run ends a `workflow.<type>` span from
+/// the run's start to its end is sent through `opentelemetry::global`. See
+/// [`otel::RunIdGenerator`].
 ///
-/// The span is open for the whole execution, so it has the execution's start
-/// and end, and spans and events from the workflow's or task's own code nest
-/// under it. It carries the operation type, ID, name, attempt, task queue and
-/// namespace as fields, and `error` when the execution fails. It works with
-/// any `tracing` subscriber; to export spans to Jaeger or an OpenTelemetry
-/// collector, use one with an OpenTelemetry layer (`tracing-opentelemetry`).
+/// A task's span is open for the whole attempt, so it has the attempt's start
+/// and end, and spans and events from the task's own code nest under it. It
+/// carries `error` when the attempt fails.
+///
+/// A workflow's activations get no span of their own, as in Go and
+/// TypeScript: a run can take many activations, and replays them. Spans that
+/// workflow code opens still join the run's trace, under `workflow.<type>`,
+/// with the `opentelemetry` feature; its events belong to no Orcher span.
+///
+/// It works with any `tracing` subscriber; to export spans to Jaeger or an
+/// OpenTelemetry collector, use one with an OpenTelemetry layer
+/// (`tracing-opentelemetry`).
 ///
 /// The worker opens the span when the interceptor is added with
 /// [`WorkerBuilder::interceptor`](crate::worker::WorkerBuilder::interceptor)
@@ -71,19 +79,34 @@ fn run_id(ctx: &InterceptorContext) -> Option<&str> {
 }
 
 /// The span an execution runs in when a [`TracingInterceptor`] is in the
-/// chain.
+/// chain: `task.<name>` for a task attempt and `actor.<name>` for an actor
+/// operation, with the attributes every Orcher SDK gives them. A workflow
+/// activation gets none: the run's one span, `workflow.<type>`, is sent when
+/// the run ends, as in Go and TypeScript.
 pub(crate) fn execution_span(ctx: &InterceptorContext) -> tracing::Span {
-    let span = tracing::info_span!(
-        "orcher.execution",
-        otel.name = %ctx.operation_name,
-        operation = %ctx.operation_type,
-        id = %ctx.operation_id,
-        name = %ctx.operation_name,
-        attempt = ctx.attempt,
-        task_queue = %ctx.task_queue,
-        namespace = %ctx.namespace,
-        error = tracing::field::Empty,
-    );
+    use orcher_sdk_core::interceptor::OperationType;
+    let of_workflow = ctx.metadata.get("workflow_id").map(String::as_str);
+    let of_run = ctx.metadata.get("run_id").map(String::as_str);
+    let span = match ctx.operation_type {
+        OperationType::Workflow => return tracing::Span::none(),
+        OperationType::Task => tracing::info_span!(
+            "orcher.execution",
+            otel.name = %format_args!("task.{}", ctx.operation_name),
+            orcher.task.name = %ctx.operation_name,
+            orcher.task.id = %ctx.operation_id,
+            orcher.task.attempt = ctx.attempt,
+            orcher.workflow.id = of_workflow,
+            orcher.workflow.run_id = of_run,
+            error = tracing::field::Empty,
+        ),
+        OperationType::Actor => tracing::info_span!(
+            "orcher.execution",
+            otel.name = %format_args!("actor.{}", ctx.operation_name),
+            orcher.actor.name = %ctx.operation_name,
+            orcher.actor.key = %ctx.operation_id,
+            error = tracing::field::Empty,
+        ),
+    };
     #[cfg(feature = "opentelemetry")]
     if let Some(run_id) = run_id(ctx) {
         use tracing_opentelemetry::OpenTelemetrySpanExt;
@@ -327,6 +350,7 @@ mod tests {
         run.metadata.insert("run_id".into(), "run-1".into());
         let mut task = InterceptorContext::task("t-1", "charge", 1, "default", "q");
         task.metadata.insert("run_id".into(), "run-1".into());
+        task.metadata.insert("workflow_id".into(), "order-7".into());
 
         tracing::subscriber::with_default(subscriber, || {
             let span = chain.execution_span(&task);
@@ -334,6 +358,12 @@ mod tests {
                 chain.before_execution(&task);
                 chain.after_execution(&task, 5);
             });
+            drop(span);
+            // The workflow's own code opens a span: it joins the run's trace.
+            let span = chain.execution_span(&run);
+            tokio_test::block_on(chain.in_run_trace(&run, async {
+                drop(tracing::info_span!("reserve stock"));
+            }));
             drop(span);
             run.metadata.insert("outcome".into(), "completed".into());
             let span = chain.execution_span(&run);
@@ -345,6 +375,7 @@ mod tests {
         let (trace, span_id) = run_trace_ids("run-1");
         let (trace, span_id) = (TraceId::from_bytes(trace), SpanId::from_bytes(span_id));
         let spans = exporter.get_finished_spans().unwrap();
+        let own = spans.iter().find(|s| s.name == "reserve stock").unwrap();
         let workflow = spans.iter().find(|s| s.name == "workflow.order").unwrap();
         assert_eq!(workflow.span_context.trace_id(), trace);
         assert_eq!(workflow.span_context.span_id(), span_id);
@@ -357,12 +388,31 @@ mod tests {
 
         let executions: Vec<_> = spans
             .iter()
-            .filter(|s| s.name != "workflow.order")
+            .filter(|s| s.name != "workflow.order" && s.name != "reserve stock")
             .collect();
-        assert_eq!(executions.len(), 2);
-        for execution in executions {
-            assert_eq!(execution.span_context.trace_id(), trace);
-            assert_eq!(execution.parent_span_id, span_id);
-        }
+        // The workflow code's own span is under the run's.
+        assert_eq!(own.span_context.trace_id(), trace);
+        assert_eq!(own.parent_span_id, span_id);
+
+        // The task's span, under the run's; a workflow activation has none.
+        assert_eq!(executions.len(), 1);
+        let task = executions[0];
+        assert_eq!(task.name, "task.charge");
+        assert_eq!(task.span_context.trace_id(), trace);
+        assert_eq!(task.parent_span_id, span_id);
+        let attribute = |key: &str| {
+            task.attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == key)
+                .map(|kv| kv.value.to_string())
+        };
+        assert_eq!(attribute("orcher.task.name").as_deref(), Some("charge"));
+        assert_eq!(attribute("orcher.task.id").as_deref(), Some("t-1"));
+        assert_eq!(attribute("orcher.task.attempt").as_deref(), Some("1"));
+        assert_eq!(attribute("orcher.workflow.id").as_deref(), Some("order-7"));
+        assert_eq!(
+            attribute("orcher.workflow.run_id").as_deref(),
+            Some("run-1")
+        );
     }
 }
