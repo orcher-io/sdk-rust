@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.1](https://github.com/orcher-io/sdk-rust/compare/v0.23.0...v0.23.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **worker:** write control characters in logged values as escapes ([#211](https://github.com/orcher-io/sdk-rust/issues/211)) ([5db7fd4](https://github.com/orcher-io/sdk-rust/commit/5db7fd4e82cdb7a556ddb9cf8c5bfc0f4e7e8d2b))
+
 ## [0.23.0](https://github.com/orcher-io/sdk-rust/compare/v0.22.0...v0.23.0) (2027-01-01)
 
 
