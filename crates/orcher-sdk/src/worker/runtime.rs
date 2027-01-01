@@ -712,8 +712,9 @@ enum Ending {
 /// The server decides whether to retry from the error type it receives. A
 /// failure the task named with
 /// [`TaskError::Application`](crate::error::TaskError::Application) is sent
-/// under that type, with its non-retryable flag. Any other error has no type
-/// a retry policy could list, and is reported as an internal error.
+/// under that type, with its non-retryable flag. Any other error is the
+/// task's own failure too, reported with its message and no type a retry
+/// policy could list: never as the SDK's internal error, which it is not.
 fn task_failure(error: crate::Error) -> orcher_sdk_core::Error {
     match error {
         crate::Error::Task(crate::error::TaskError::Application {
@@ -729,7 +730,7 @@ fn task_failure(error: crate::Error) -> orcher_sdk_core::Error {
                 .with_type("RateLimited")
                 .into()
         }
-        other => orcher_sdk_core::Error::internal(other.to_string()),
+        other => orcher_sdk_core::TaskFailure::new(other.to_string()).into(),
     }
 }
 
@@ -870,9 +871,17 @@ mod tests {
         assert!(!failure.non_retryable);
 
         let reported = task_failure(TaskError::execution_failed("boom").into());
-        assert!(
-            reported.task_failure().is_none(),
-            "an unnamed error has no type"
+        let failure = reported.task_failure().expect("the task's own failure");
+        assert_eq!(failure.error_type, None, "an unnamed error has no type");
+        assert!(!failure.non_retryable);
+
+        // An error of the task's own, such as Error::Other, reads as its
+        // message, not as the SDK's internal error.
+        let reported = task_failure(crate::Error::Other("the carrier answered 503".into()));
+        assert_eq!(reported.to_string(), "the carrier answered 503");
+        assert_eq!(
+            reported.task_failure().map(|f| f.message.as_str()),
+            Some("the carrier answered 503")
         );
     }
 
