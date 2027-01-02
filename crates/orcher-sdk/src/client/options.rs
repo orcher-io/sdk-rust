@@ -632,10 +632,11 @@ pub struct UpdateOptions {
     /// call; every attempt of the call is sent under it either way.
     ///
     /// A call under an id whose update is still waiting for its answer on the
-    /// engine joins that update instead of running it a second time. The
-    /// engine does not look up an update that was already answered, or whose
-    /// caller left: asking again under its id then can run the update again.
-    /// On engines before 0.8.0, only calls that reach the same engine join.
+    /// engine joins that update instead of running it a second time. From
+    /// engine 0.9.0, a call under the id of an update the run already
+    /// answered gets that first answer, also after the run has ended. Older
+    /// engines can run the update again once it is answered, and before 0.8.0
+    /// only calls that reach the same engine join.
     pub update_id: Option<String>,
 }
 
